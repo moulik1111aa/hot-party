@@ -29,7 +29,7 @@ await new Promise((r) => server.once('listening', r));
 const port = server.address().port;
 
 const dir = `/tmp/hot-shots-${Date.now()}`;
-const proc = spawn(chrome, ['--headless=new', '--no-sandbox', '--remote-debugging-port=0', `--user-data-dir=${dir}`, '--no-first-run', '--autoplay-policy=no-user-gesture-required', '--hide-scrollbars', 'about:blank'], { stdio: ['ignore', 'ignore', 'pipe'] });
+const proc = spawn(chrome, ['--headless=new', '--no-sandbox', '--remote-debugging-port=0', `--user-data-dir=${dir}`, '--no-first-run', '--autoplay-policy=no-user-gesture-required', '--hide-scrollbars', `--window-size=${W},${H}`, `http://127.0.0.1:${port}/#shot`], { stdio: ['ignore', 'ignore', 'pipe'] });
 let errText = '';
 proc.stderr.on('data', (d) => (errText += d).length > 4000 && (errText = errText.slice(-4000)));
 let devPort = 0;
@@ -39,6 +39,7 @@ for (let i = 0; i < 160 && !devPort; i++) {
 }
 if (!devPort) throw new Error('Chrome did not start\n' + errText);
 const list = await fetch(`http://127.0.0.1:${devPort}/json/list`).then((r) => r.json());
+console.log('targets', JSON.stringify(list.map((t) => [t.type, t.url])));
 const ws = new WebSocket(list.find((t) => t.type === 'page').webSocketDebuggerUrl);
 await new Promise((r) => ws.addEventListener('open', r, { once: true }));
 let seq = 0;
@@ -86,7 +87,7 @@ await cdp('Runtime.enable');
 await cdp('Page.enable');
 await cdp('Emulation.setDeviceMetricsOverride', { width: W, height: H, deviceScaleFactor: DPR, mobile: true });
 await cdp('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 5 });
-await cdp('Page.navigate', { url: `http://127.0.0.1:${port}/#shot` });
+console.log('navigate', JSON.stringify(await cdp('Page.navigate', { url: `http://127.0.0.1:${port}/#shot` })));
 // the page first asks for /hub.json, then shows the landing page
 for (let i = 0; i < 60; i++) {
   await sleep(250);
