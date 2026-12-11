@@ -2,7 +2,7 @@
 // and spread to the empty tiles next to them. Clashes go sun > leaf > rain > sun. Most tiles wins.
 
 import { TAU, bg, blob, clamp, easeBack, glow, mix, rgba, rr, shade, stars, text, vignette, type C2D } from '../render/draw.ts';
-import { rankByScore, type GameDef, type HostApi, type HostGame, type View, type ViewCtx } from './api.ts';
+import { rankByScore, type GameDef, type HostApi, type HostGame, type View, type ViewCtx, tieLine } from './api.ts';
 import { banner, playerById, pointer, scoreRow, timeBar } from './kit.ts';
 
 const WAVES = 6, PLANT_MS = 9000, BLOOM_MS = 3200, MAX_SEEDS = 3;
@@ -134,7 +134,7 @@ class BloomHost implements HostGame {
   done() {
     if (!this.finished) return null;
     const s = this.scores(), ranks = rankByScore(s);
-    return { ranks, line: `${this.api.name(ranks[0].id)}'s garden won with ${s.get(ranks[0].id)} tiles` };
+    return { ranks, line: tieLine(ranks, this.api.name) ?? `${this.api.name(ranks[0].id)}'s garden won with ${s.get(ranks[0].id)} tiles` };
   }
 }
 

@@ -59,6 +59,7 @@ export class App {
   private lobbyView: { update(st: LobbyState): void } | null = null;
   private introTimer: ReturnType<typeof setInterval> | null = null;
   private joinOpen = true;
+  private joinTouched = false;
 
   constructor(private mode: Mode) {
     this.back = new Backdrop(document.getElementById('bg') as HTMLCanvasElement);
@@ -346,6 +347,18 @@ export class App {
     const dock = h('div', { class: 'dock col' });
     const joinBox = host && this.info ? this.joinPanel(this.info) : null;
     const scoreNote = h('p', { class: 'small', style: { marginTop: '10px' } });
+    const setJoin = (open: boolean) => {
+      this.joinOpen = open;
+      if (joinBox) joinBox.hidden = !open;
+      if (joinToggle) joinToggle.textContent = open ? 'Hide join codes' : 'Show join codes';
+    };
+    const joinToggle =
+      host && this.info
+        ? h('button', { class: 'btn ghost small', style: { alignSelf: 'flex-start', margin: '10px 0 0' }, onclick: () => {
+            this.joinTouched = true;
+            setJoin(!this.joinOpen);
+          } })
+        : null;
 
     const header = h(
       'div',
@@ -440,7 +453,11 @@ export class App {
           h('button', { class: 'btn ghost wide', disabled: playable.length < 2, onclick: () => this.startMix(playable) }, `Party mix: ${Math.min(5, playable.length)} games in a row`),
         );
       }
-      if (joinBox) joinBox.hidden = !this.joinOpen;
+      // Once friends are in, fold the codes away so the games are in reach (the button brings them back).
+      if (!this.joinTouched && online.length > 1 && this.joinOpen) {
+        this.joinTouched = true;
+        setJoin(false);
+      } else setJoin(this.joinOpen);
     };
 
     const el = h(
@@ -448,11 +465,7 @@ export class App {
       {},
       header,
       joinBox,
-      host && this.info ? h('button', { class: 'btn ghost small', style: { alignSelf: 'flex-start', margin: '10px 0 0' }, onclick: (e: Event) => {
-        this.joinOpen = !this.joinOpen;
-        if (joinBox) joinBox.hidden = !this.joinOpen;
-        (e.currentTarget as HTMLElement).textContent = this.joinOpen ? 'Hide join codes' : 'Show join codes';
-      } }, this.joinOpen ? 'Hide join codes' : 'Show join codes') : null,
+      joinToggle,
       h('div', { class: 'panel', style: { marginTop: '12px' } }, h('h3', { style: { marginBottom: '10px' } }, `Players`), players, scoreNote),
       h('div', { class: 'panel' }, h('h3', { style: { marginBottom: '10px', textAlign: 'center' } }, 'Your colour'), swatches),
       host ? h('div', { style: { marginTop: '16px' } }, h('h3', { style: { margin: '0 0 10px 4px' } }, 'Pick a game'), grid) : h('div', { style: { marginTop: '12px' } }, next),

@@ -2,7 +2,7 @@
 // Switch it off to vanish (only your eyes glow up close), but then you're nearly blind. Pounce to steal.
 
 import { TAU, blob, clamp, dizzy, glow, hash, mix, rgba, text, vignette, type C2D } from '../render/draw.ts';
-import { rankByScore, rng, type GameDef, type HostApi, type HostGame, type View, type ViewCtx } from './api.ts';
+import { rankByScore, rng, type GameDef, type HostApi, type HostGame, type View, type ViewCtx, tieLine } from './api.ts';
 import { DELAY, Interp, Stick, banner, lerpById, playerById, pointer, scoreRow, timeBar } from './kit.ts';
 
 const SIZE = 900, R = 18, SPEED = 200, DARK_SPEED = 230, LIT = 210, DIM = 80, ROUND_MS = 70000;
@@ -176,7 +176,8 @@ class LanternHost implements HostGame {
     if (!this.finished) return null;
     const scores = new Map([...this.ps.values()].map((p) => [p.id, p.score]));
     const ranks = rankByScore(scores), best = ranks[0];
-    return { ranks, line: `${this.api.name(best.id)} caught the most light, with ${scores.get(best.id)} fireflies` };
+    const top = scores.get(best.id) ?? 0;
+    return { ranks, line: top === 0 ? 'Nobody caught a firefly this time' : tieLine(ranks, this.api.name) ?? `${this.api.name(best.id)} caught the most light, with ${top} fireflies` };
   }
 }
 

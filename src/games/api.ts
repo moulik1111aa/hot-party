@@ -88,3 +88,10 @@ export function rng(seed: number): () => number {
     return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
   };
 }
+
+/** "Ana and Ravi" style list of everyone in first place, or null when one player leads alone. */
+export function tieLine(ranks: Rank[], name: (id: number) => string): string | null {
+  const top = ranks.filter((r) => r.place === 1).map((r) => name(r.id));
+  if (top.length < 2) return null;
+  return top.length === ranks.length ? 'Everyone tied' : `${top.slice(0, -1).join(', ')} and ${top[top.length - 1]} tied for first`;
+}

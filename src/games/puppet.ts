@@ -3,7 +3,7 @@
 // After each race, guess who was steering you. Watch the thumbs around the room!
 
 import { TAU, bg, blob, clamp, dizzy, glow, mix, rgba, rr, text, vignette, type C2D } from '../render/draw.ts';
-import { rng, type GameDef, type HostApi, type HostGame, type Rank, type View, type ViewCtx } from './api.ts';
+import { rng, type GameDef, type HostApi, type HostGame, type Rank, type View, type ViewCtx, tieLine } from './api.ts';
 import { DELAY, Interp, banner, lerpById, playerById, pointer, timeBar } from './kit.ts';
 
 export const LEN = 3400;
@@ -180,7 +180,7 @@ class PuppetHost implements HostGame {
       last = s;
       ranks.push({ id, place, points: pts[place - 1] ?? 1 });
     });
-    return { ranks, line: `${this.api.name(sorted[0][0])} pulled the best strings` };
+    return { ranks, line: tieLine(ranks, this.api.name) ?? `${this.api.name(sorted[0][0])} pulled the best strings` };
   }
 }
 

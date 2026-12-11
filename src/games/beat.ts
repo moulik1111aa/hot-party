@@ -2,7 +2,7 @@
 // Miss the beat and your streak drops. Land on a rival on the beat to steal half their streak.
 
 import { TAU, bg, blob, clamp, glow, mix, rgba, rr, shade, text, vignette, type C2D } from '../render/draw.ts';
-import { rankByScore, type GameDef, type HostApi, type HostGame, type View, type ViewCtx } from './api.ts';
+import { rankByScore, type GameDef, type HostApi, type HostGame, type View, type ViewCtx, tieLine } from './api.ts';
 import { banner, playerById, pointer, scoreRow } from './kit.ts';
 
 const BEATS = 88, WINDOW = 150, LEAD = 2400;
@@ -121,7 +121,7 @@ class BeatHost implements HostGame {
   done() {
     if (!this.finished) return null;
     const s = this.scores(), ranks = rankByScore(s);
-    return { ranks, line: `${this.api.name(ranks[0].id)} owned the floor` };
+    return { ranks, line: tieLine(ranks, this.api.name) ?? `${this.api.name(ranks[0].id)} owned the floor` };
   }
 }
 
