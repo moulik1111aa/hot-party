@@ -13,6 +13,7 @@ export interface RoomOptions {
   snapRate?: number; // snapshots a second
   introMs?: number;
   resultsMs?: number;
+  readyWaitMs?: number; // longest the room waits after the countdown for phones that have not loaded the game
   maxPlayers?: number;
 }
 
@@ -43,6 +44,8 @@ export class Room {
   private timer: ReturnType<typeof setInterval> | null = null;
   private now: () => number;
   private lastTick = 0;
+  private ready = new Set<number>(); // players whose screen has this round's game loaded
+  private lastEnd: ToPlayer | null = null;
   onChange: (s: LobbyState) => void = () => {};
 
   constructor(private opt: RoomOptions) {
@@ -107,7 +110,9 @@ export class Room {
     if (m.t === 'hello') return this.hello(tr, id, m.v, m.name, m.resume);
     const seat = pid === undefined ? undefined : this.seats.get(pid);
     if (!seat) return;
-    if (m.t === 'color') {
+    if (m.t === 'ready') {
+      if (m.r === this.round) this.ready.add(seat.id);
+    } else if (m.t === 'color') {
       if (this.phase === 'lobby' && m.color >= 0 && m.color < COLORS.length && ![...this.seats.values()].some((s) => s !== seat && s.color === m.color)) {
         seat.color = m.color;
         this.lobby();
@@ -149,8 +154,13 @@ export class Room {
     this.lobby();
     // A player who comes back mid-game is told what is being played.
     if (this.running && (this.phase === 'play' || this.phase === 'intro') && this.inGame.includes(seat.id) && this.game) {
-      this.send(seat, { t: 'start', game: this.game, seed: this.seed, at: this.phaseEnds, players: this.inGame });
+      this.send(seat, { t: 'start', game: this.game, seed: this.seed, at: this.phaseEnds, players: this.inGame, r: this.round });
       this.running.rejoin?.(seat.id);
+      if (this.phase === 'play') this.send(seat, { t: 'snap', d: this.running.snapshot(seat.id), at: this.now(), ack: seat.lastSeq });
+    } else if (this.phase === 'results' && this.lastEnd && this.inGame.includes(seat.id)) {
+      // Back during the results: show them too, not a blank screen.
+      if (this.game) this.send(seat, { t: 'start', game: this.game, seed: this.seed, at: this.now(), players: this.inGame, r: this.round });
+      this.send(seat, this.lastEnd);
     }
   }
 
@@ -194,7 +204,7 @@ export class Room {
         if (s.link) {
           this.send(s, { t: 'refused', why: 'kicked' });
           const { tr, id } = s.link;
-          setTimeout(() => this.tr[tr].kick(id), 200);
+          setTimeout(() => this.tr[tr].kick(id), 600);
         }
         this.seats.delete(s.id);
         this.lobby();
@@ -246,8 +256,10 @@ export class Room {
     this.phase = 'intro';
     this.game = game;
     this.round++;
+    this.ready.clear();
+    this.lastEnd = null;
     this.phaseEnds = this.now() + (this.opt.introMs ?? 4500);
-    this.all({ t: 'start', game, seed, at: this.phaseEnds, players: this.inGame });
+    this.all({ t: 'start', game, seed, at: this.phaseEnds, players: this.inGame, r: this.round });
     this.lobby();
   }
 
@@ -259,7 +271,8 @@ export class Room {
     this.running = null;
     this.phase = 'results';
     this.phaseEnds = this.now() + (this.opt.resultsMs ?? 6000);
-    this.all({ t: 'end', ranks: r.ranks, line: r.line });
+    this.lastEnd = { t: 'end', ranks: r.ranks, line: r.line };
+    this.all(this.lastEnd);
     this.lobby();
   }
 
@@ -267,16 +280,23 @@ export class Room {
   step(): void {
     const now = this.now(), dt = Math.min(0.1, (now - this.lastTick) / 1000);
     this.lastTick = now;
+    // Play starts when the countdown is over and every phone in the game has it loaded, or 2.5 s after, so one
+    // slow or missing phone cannot hold the party.
     if (this.phase === 'intro' && now >= this.phaseEnds) {
-      this.phase = 'play';
-      this.lobby();
+      const waiting = this.inGame.filter((id) => this.seats.get(id)?.online && !this.ready.has(id));
+      if (!waiting.length || now >= this.phaseEnds + (this.opt.readyWaitMs ?? 2500)) {
+        this.phase = 'play';
+        this.lobby();
+      }
     }
     if (this.phase === 'play' && this.running) {
       this.running.tick(dt, now);
       if (now - this.lastSnap >= 1000 / (this.opt.snapRate ?? 20)) {
         this.lastSnap = now;
+        // A link that is backed up skips this snapshot; the next one carries the whole state anyway.
+        const busy = this.tr.map((t) => t.busy?.() ?? false);
         for (const s of this.seats.values()) {
-          if (!s.link || !this.inGame.includes(s.id)) continue;
+          if (!s.link || !this.inGame.includes(s.id) || busy[s.link.tr]) continue;
           this.send(s, { t: 'snap', d: this.running.snapshot(s.id), at: now, ack: s.lastSeq });
         }
       }

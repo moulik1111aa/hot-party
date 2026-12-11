@@ -621,8 +621,14 @@ class PinballView implements View {
       c.fillStyle = 'rgba(20,20,20,.06)';
       if (this.L.size) c.fillRect(0, Y(PIV_Y) - 40, w / 2, h);
       if (this.R.size) c.fillRect(w / 2, Y(PIV_Y) - 40, w / 2, h);
-      say(c, 'tap left', w * 0.25, h - 16, 13, alive ? '#FFFFFF' : K);
-      say(c, 'tap right', w * 0.75, h - 16, 13, '#FFFFFF');
+      // each label on its own dark tag, so it reads over the drain stripes and the paper alike
+      for (const [t, x] of [['tap left', w * 0.25], ['tap right', w * 0.75]] as const) {
+        c.fillStyle = K;
+        c.beginPath();
+        c.roundRect(x - 44, h - 29, 88, 24, 12);
+        c.fill();
+        say(c, t, x, h - 17, 12, '#FFFFFF');
+      }
     } else {
       block(c, w / 2 - 130, Y(1.2) - 22, 260, 44, SHAPES.paper, 4, 4, 5);
       say(c, 'Knocked out: watch the others', w / 2, Y(1.2), 17, K);

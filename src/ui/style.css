@@ -248,6 +248,10 @@ h3 { font-family: var(--head); font-size: 15px; font-weight: 700; color: var(--s
 .pod .sc { font-size: 13px; color: var(--soft); }
 @keyframes rise { from { transform: scaleY(0); } to { transform: scaleY(1); } }
 
+/* shown over a game when this phone has lost touch with the host */
+.sync { position: fixed; left: 50%; top: calc(10px + var(--safe-t)); transform: translate(-50%, -8px); z-index: 30; padding: 7px 13px; border-radius: 999px; background: #1C1A33; color: #FFFFFF; font: 600 13px/1.2 var(--ui); opacity: 0; pointer-events: none; transition: opacity 0.2s, transform 0.2s; max-width: calc(100vw - 24px); text-align: center; }
+.sync.on { opacity: 0.92; transform: translate(-50%, 0); }
+
 /* corner buttons over games */
 .corner { position: fixed; top: calc(8px + var(--safe-t)); z-index: 20; display: flex; gap: 6px; }
 .corner.r { right: 8px; } .corner.l { left: 8px; }

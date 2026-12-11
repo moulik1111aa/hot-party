@@ -17,6 +17,8 @@ export interface HostTransport {
   broadcast(raw: string, except?: number): void;
   kick(id: number): void;
   close(): void;
+  /** True while outgoing messages are piling up faster than they leave: the room then skips game snapshots. */
+  busy?(): boolean;
 }
 
 export interface ClientSide {
@@ -76,6 +78,9 @@ export class HubHostTransport implements HostTransport {
   }
   kick(id: number): void {
     this.ws?.readyState === 1 && this.ws.send(`kick:${id}`);
+  }
+  busy(): boolean {
+    return (this.ws?.bufferedAmount ?? 0) > 96 * 1024;
   }
   close(): void {
     this.closed = true;

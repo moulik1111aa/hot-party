@@ -12,7 +12,9 @@ import java.net.SocketException;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.SecureRandom;
+import java.util.ArrayDeque;
 import java.util.Base64;
+import java.util.Iterator;
 import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
@@ -254,7 +256,16 @@ public final class HotHub {
                 + accept + "\r\n\r\n").getBytes(StandardCharsets.ISO_8859_1));
         out.flush();
         sock.setSoTimeout(0);
+        // A small send buffer for guests keeps a backlog in our own queue, where old snapshots can be dropped,
+        // and not in the phone's network stack, where they would all be played back late.
+        if (!isHost) {
+            try {
+                sock.setSendBufferSize(16 * 1024);
+            } catch (SocketException ignored) {
+            }
+        }
         Conn c = new Conn(sock, in, out, isHost ? 0 : nextId.getAndIncrement());
+        pool.execute(c::writeLoop);
         if (isHost) {
             Conn old = host;
             host = c;
@@ -317,6 +328,19 @@ public final class HotHub {
         }
     }
 
+    private static final String SNAP = "{\"t\":\"snap\"", START = "{\"t\":\"start\"", END = "{\"t\":\"end\"";
+
+    private static final class Out {
+        final String text;
+        final boolean snap, barrier;
+
+        Out(String text, boolean snap, boolean barrier) {
+            this.text = text;
+            this.snap = snap;
+            this.barrier = barrier;
+        }
+    }
+
     private final class Conn {
         final Socket sock;
         final InputStream in;
@@ -367,7 +391,7 @@ public final class HotHub {
                 }
             } catch (IOException ignored) {
             }
-            close();
+            shut(false); // the other end is gone or said goodbye; never wait on a link that may not drain
         }
 
         private long readN(int n) throws IOException {
@@ -389,17 +413,67 @@ public final class HotHub {
             }
         }
 
+        /*
+         * Outgoing messages wait in this connection's own queue and one writer thread sends them, so a phone with a weak
+         * link never holds up the host or the other guests. Game snapshots are whole states: a newer one replaces any
+         * older one still waiting (never across a game's start or end), so a guest that falls behind catches up at once
+         * instead of replaying old frames.
+         */
+        private final ArrayDeque<Out> queue = new ArrayDeque<>();
+        private static final int MAX_QUEUE = 3000;
+
         void send(String text) {
             if (!open) return;
+            boolean snap = text.startsWith(SNAP), barrier = text.startsWith(START) || text.startsWith(END);
+            synchronized (queue) {
+                if (snap) {
+                    for (Iterator<Out> it = queue.descendingIterator(); it.hasNext(); ) {
+                        Out o = it.next();
+                        if (o.barrier) break;
+                        if (o.snap) it.remove();
+                    }
+                }
+                queue.addLast(new Out(text, snap, barrier));
+                queue.notifyAll();
+                if (queue.size() <= MAX_QUEUE) return;
+                queue.clear();
+            }
+            // Far behind and not reading: drop the link without waiting on it. The page reconnects and gets the room afresh.
+            shut(false);
+        }
+
+        void writeLoop() {
+            ByteArrayOutputStream batch = new ByteArrayOutputStream(8192);
             try {
-                frame(1, text.getBytes(StandardCharsets.UTF_8));
-            } catch (IOException e) {
-                close();
+                while (true) {
+                    synchronized (queue) {
+                        while (open && queue.isEmpty()) queue.wait(1000);
+                        if (!open) break;
+                        // Everything waiting goes out in one write.
+                        Out o;
+                        while (batch.size() < 64 * 1024 && (o = queue.pollFirst()) != null) frameTo(batch, 1, o.text.getBytes(StandardCharsets.UTF_8));
+                    }
+                    synchronized (out) {
+                        out.write(batch.toByteArray());
+                        out.flush();
+                    }
+                    batch.reset();
+                }
+            } catch (IOException | InterruptedException e) {
+                closeQuietly();
             }
         }
 
         private void frame(int op, byte[] data) throws IOException {
             ByteArrayOutputStream f = new ByteArrayOutputStream(data.length + 10);
+            frameTo(f, op, data);
+            synchronized (out) {
+                out.write(f.toByteArray());
+                out.flush();
+            }
+        }
+
+        private void frameTo(ByteArrayOutputStream f, int op, byte[] data) {
             f.write(0x80 | op);
             if (data.length < 126) f.write(data.length);
             else if (data.length < 65536) {
@@ -410,19 +484,35 @@ public final class HotHub {
                 f.write(127);
                 for (int i = 7; i >= 0; i--) f.write((int) (((long) data.length >> (8 * i)) & 255));
             }
-            f.write(data);
-            synchronized (out) {
-                out.write(f.toByteArray());
-                out.flush();
+            f.write(data, 0, data.length);
+        }
+
+        private void closeQuietly() {
+            try {
+                shut(false);
+            } catch (RuntimeException ignored) {
             }
         }
 
+        /** Closes the link at once. No goodbye frame: a link that is not draining would make the caller wait on it. */
         void close() {
-            if (!open) return;
-            open = false;
-            try {
-                frame(8, new byte[0]);
-            } catch (IOException | RuntimeException ignored) {
+            shut(false);
+        }
+
+        private void shut(boolean polite) {
+            synchronized (this) {
+                if (!open) return;
+                open = false;
+            }
+            synchronized (queue) {
+                queue.clear();
+                queue.notifyAll();
+            }
+            if (polite) {
+                try {
+                    frame(8, new byte[0]);
+                } catch (IOException | RuntimeException ignored) {
+                }
             }
             try {
                 sock.close();

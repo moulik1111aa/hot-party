@@ -14,6 +14,8 @@ export class Stage {
   private w = 0;
   private h = 0;
   private stopped = false;
+  private maxDpr = 2;
+  private slow = 0; // frames in a row that took too long
   private onResize = () => this.size();
 
   constructor(private canvas: HTMLCanvasElement, def: GameDef, ctx: ViewCtx) {
@@ -26,8 +28,16 @@ export class Stage {
     const loop = (now: number) => {
       if (this.stopped) return;
       this.raf = requestAnimationFrame(loop);
-      const raw = Math.min(0.05, (now - (this.last || now)) / 1000);
+      const gap = now - (this.last || now);
+      const raw = Math.min(0.05, gap / 1000);
       this.last = now;
+      // A phone that cannot keep up draws at a lower density: a smooth game beats a sharp one.
+      this.slow = gap > 26 ? this.slow + 1 : Math.max(0, this.slow - 2);
+      if (this.slow > 90 && this.maxDpr > 1) {
+        this.maxDpr = this.maxDpr > 1.5 ? 1.5 : 1;
+        this.slow = 0;
+        this.size();
+      }
       this.frame(now / 1000, raw);
     };
     this.raf = requestAnimationFrame(loop);
@@ -35,7 +45,7 @@ export class Stage {
 
   private size(): void {
     // Cap the density at 2: sharper than that costs frame rate on older phones and nobody can see it.
-    this.dpr = Math.min(2, devicePixelRatio || 1);
+    this.dpr = Math.min(this.maxDpr, devicePixelRatio || 1);
     this.w = innerWidth;
     this.h = innerHeight;
     this.canvas.width = Math.round(this.w * this.dpr);

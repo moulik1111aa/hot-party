@@ -7,7 +7,7 @@ export interface ClientEvents {
   welcome(you: number): void;
   refused(why: string): void;
   lobby(s: LobbyState): void;
-  start(game: string, seed: number, at: number, players: number[]): void;
+  start(game: string, seed: number, at: number, players: number[], round: number): void;
   snap(d: unknown, at: number, ack: number): void;
   ev(d: unknown, at: number): void;
   end(ranks: { id: number; place: number; points: number }[], line: string): void;
@@ -48,6 +48,8 @@ export class RoomClient {
         this.tries = 0;
         this.raw({ t: 'hello', v: PROTOCOL, name: this.name, resume: this.resume });
         this.ping();
+        // A few quick pings first, so the clock is right before the first countdown.
+        for (const ms of [150, 300, 450]) setTimeout(() => this.ping(), ms);
         if (!this.pinger) this.pinger = setInterval(() => this.ping(), 1500);
       },
       onMessage: (raw) => this.message(raw),
@@ -59,6 +61,11 @@ export class RoomClient {
         else this.on.lost?.();
       },
     });
+  }
+
+  /** True while the link to the host is up. */
+  get connected(): boolean {
+    return this.open;
   }
 
   /** The code that gets this seat back after a dropped link (kept by the page, never stored elsewhere). */
@@ -81,6 +88,11 @@ export class RoomClient {
 
   input(d: unknown): void {
     this.raw({ t: 'in', d, s: ++this.seq });
+  }
+
+  /** Tells the host this screen has the game loaded, so play starts when everyone can see it. */
+  ready(round: number): void {
+    this.raw({ t: 'ready', r: round });
   }
 
   color(c: number): void {
@@ -116,7 +128,7 @@ export class RoomClient {
         this.on.lobby?.(m.s);
         break;
       case 'start':
-        this.on.start?.(m.game, m.seed, m.at, m.players);
+        this.on.start?.(m.game, m.seed, m.at, m.players, m.r ?? 0);
         break;
       case 'snap':
         this.on.snap?.(m.d, m.at, m.ack);

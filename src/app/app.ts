@@ -23,7 +23,7 @@ import { allowCamera, scan, type Scanner } from '../ui/scan.ts';
 
 export type Mode = 'native' | 'guest' | 'web';
 
-interface Started { game: string; seed: number; at: number; players: number[] }
+interface Started { game: string; seed: number; at: number; players: number[]; round: number }
 
 const WORDS = ['CHILI', 'EMBER', 'BLAZE', 'SPARK', 'SALSA', 'CURRY', 'LAVA', 'FLARE', 'MANGO', 'SUNNY', 'TOAST', 'COMET'];
 const reduced = typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches;
@@ -62,6 +62,9 @@ export class App {
   private corner: HTMLElement | null = null;
   private lobbyView: { update(st: LobbyState): void } | null = null;
   private introTimer: ReturnType<typeof setInterval> | null = null;
+  private lastSnap = 0;
+  private syncChip: HTMLElement | null = null;
+  private syncTimer: ReturnType<typeof setInterval> | null = null;
   private joinOpen = true;
   private peer: PeerHost | null = null;
   private stopBots: (() => void) | null = null;
@@ -483,8 +486,11 @@ export class App {
         },
         refused: (why) => this.refused(why),
         lobby: (s) => this.onLobby(s),
-        start: (game, seed, at, players) => this.onStart({ game, seed, at, players }),
-        snap: (d, at) => this.stage?.view.snap(d, at),
+        start: (game, seed, at, players, round) => this.onStart({ game, seed, at, players, round }),
+        snap: (d, at) => {
+          this.lastSnap = performance.now();
+          this.stage?.view.snap(d, at);
+        },
         ev: (d, at) => this.stage?.view.ev(d, at),
         end: (ranks, line) => this.onEnd(ranks, line),
         lost: () => this.problem('Lost the room', 'This phone could not reach the host. Check you are still on their Wi-Fi.', { label: 'Try again', run: () => location.reload() }),
@@ -900,6 +906,7 @@ export class App {
     if (!s.players.includes(me) || !this.st) return this.waiting();
     const def = GAMES[s.game];
     if (!def) return;
+    if (this.st.phase === 'results') return; // back after the game ended: its results follow
     this.stopStage();
     const fx = new Fx();
     fx.reduced = reduced;
@@ -920,6 +927,8 @@ export class App {
     };
     this.back.accent = def.accent;
     this.stage = new Stage(this.gameCanvas, def, ctx);
+    this.lastSnap = performance.now();
+    client.ready(s.round);
     if (this.st.phase === 'play') this.toGame();
     else void wipe(def.accent, () => this.intro(def, players), reduced);
   }
@@ -983,6 +992,32 @@ export class App {
     this.gameCanvas.classList.add('on');
     this.back.paused = true;
     this.updateCorner();
+    this.watchSync();
+  }
+
+  /** During play, a quiet sign when this phone has lost touch with the host, so a frozen picture never looks like the game. */
+  private watchSync(): void {
+    if (this.syncTimer) return;
+    this.syncTimer = setInterval(() => {
+      const playing = this.screenKind === 'game' && this.st?.phase === 'play' && !!this.stage;
+      const lost = this.client && !this.client.connected;
+      const late = performance.now() - this.lastSnap > 1200;
+      const say = !playing || this.room ? '' : lost ? 'Reconnecting to the host…' : late ? 'Catching up with the host…' : '';
+      if (!say) {
+        this.syncChip?.classList.remove('on');
+        if (!playing && this.syncTimer) {
+          clearInterval(this.syncTimer);
+          this.syncTimer = null;
+        }
+        return;
+      }
+      if (!this.syncChip) {
+        this.syncChip = h('div', { class: 'sync', role: 'status' });
+        document.body.append(this.syncChip);
+      }
+      this.syncChip.textContent = say;
+      this.syncChip.classList.add('on');
+    }, 300);
   }
 
   private stopStage(): void {
@@ -997,9 +1032,13 @@ export class App {
     const me = this.client?.you ?? -1;
     if (!this.started?.players.includes(me)) return;
     const mine = ranks.find((r) => r.id === me);
-    // Let the last moment of the game breathe, then sweep to the results.
+    const game = this.started;
+    // Let the last moment of the game breathe, then sweep to the results. If the next game has already started
+    // by then (a phone that was behind), leave it alone.
     setTimeout(() => {
-      void wipe(this.stage ? GAMES[this.started?.game ?? '']?.accent ?? '#FF4D6D' : '#FF4D6D', () => {
+      if (this.started !== game) return;
+      void wipe(this.stage ? GAMES[game.game]?.accent ?? '#FF4D6D' : '#FF4D6D', () => {
+        if (this.started !== game) return;
         this.stopStage();
         this.results();
       }, reduced);

@@ -9,7 +9,7 @@ import { join, extname } from 'node:path';
 
 const [dist = 'dist', out = 'shots'] = process.argv.slice(2);
 const chrome = process.env.CHROME_PATH || 'google-chrome';
-let W = 390, H = 844, DPR = 2;
+let W = 360, H = 780, DPR = 2; // a narrow phone, like the ones at a real party
 const types = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.woff2': 'font/woff2', '.txt': 'text/plain' };
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -127,6 +127,11 @@ await shot('03b-lobby-check');
 await run(`hot.info = null; hot.lobby()`);
 await sleep(1200);
 await shot('04-lobby', true);
+await run(`document.body.style.zoom = '1.3'`);
+await sleep(500);
+await shot('04b-lobby-big-text', true);
+await run(`document.body.style.zoom = ''`);
+await sleep(300);
 await run(`window.scrollTo(0, 0); document.querySelector('.screen')?.scrollTo(0, 9999); document.querySelectorAll('.gc')[0].click()`);
 await sleep(600);
 await shot('05-picked');
@@ -155,6 +160,10 @@ for (let i = 0; i < cards.length; i++) {
     await run(`(() => { const ids = hot.st.players.map((p) => p.id); hot.onEnd(ids.map((id, k) => ({ id, place: k + 1, points: [40, 25, 15, 5][k] ?? 0 })), 'Moulik outbids everyone'); })()`);
     await sleep(2400);
     await shot('07-results');
+    await run(`document.body.style.zoom = '1.3'`);
+    await sleep(400);
+    await shot('07b-results-big-text');
+    await run(`document.body.style.zoom = ''`);
   }
   await run(`hot.client.command({ do: 'lobby' })`);
   await sleep(1500);
@@ -162,6 +171,11 @@ for (let i = 0; i < cards.length; i++) {
 await run(`hot.st.players.forEach((p, k) => (p.score = [120, 95, 80, 40][k] ?? 0)); hot.podium()`);
 await sleep(2600);
 await shot('08-podium');
+await run(`document.body.style.zoom = '1.3'`);
+await sleep(500);
+await shot('08b-podium-big-text', false);
+await run(`document.body.style.zoom = ''`);
+await sleep(300);
 await run(`hot.waiting()`);
 await sleep(900);
 await shot('09-waiting');
