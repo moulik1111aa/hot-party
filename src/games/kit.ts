@@ -1,7 +1,7 @@
 // Helpers shared by the games: smooth motion between snapshots, touch input, a thumb joystick and the HUD.
 
 import { TAU, clamp, type C2D } from '../render/draw.ts';
-import { HEAD, SHAPES, UI, ink, isDark } from '../render/theme.ts';
+import { HEAD, SHAPES, UI, cut, ink, isDark } from '../render/theme.ts';
 import type { ViewCtx } from './api.ts';
 
 /** How far behind the host clock screens draw, so there is always a later snapshot to blend toward. */
@@ -270,24 +270,28 @@ export function banner(c: C2D, w: number, h: number, s: string, k: number, col =
   c.font = `700 ${size}px ${HEAD}`;
   const tw = c.measureText(t).width * 1.12;
   if (tw > w * 0.88) size *= (w * 0.88) / tw;
-  const fill = col.toLowerCase() === '#fff' || col.toLowerCase() === '#ffffff' ? SHAPES.paper : ink(col);
+  const plate = col.toLowerCase() === '#fff' || col.toLowerCase() === '#ffffff' ? SHAPES.sun : ink(col);
+  const dark = isDark(plate);
   c.save();
   c.translate(w / 2, h / 2 - outK * 20);
   c.scale(sc, sc);
   c.globalAlpha = 1 - outK;
   c.font = `700 ${size}px ${HEAD}`;
+  const bw = Math.min(w * 0.94, c.measureText(t).width + size * 0.9), bh = size * 1.25;
+  // a flat colour bar wiped in from the left, outlined with a hard shadow, text in ink on top
+  const wk = Math.min(1, inK * 1.4);
+  c.save();
+  c.translate(-bw / 2, -bh / 2);
+  c.rotate(-0.025);
+  c.beginPath();
+  c.rect(0, 0, bw * wk, bh);
+  cut(c, plate, { line: Math.max(3, size * 0.08), shadow: Math.max(4, size * 0.12) });
+  c.restore();
   c.textAlign = 'center';
   c.textBaseline = 'middle';
-  c.lineJoin = 'round';
-  const lw = Math.max(4, size * 0.13), off = Math.max(3, size * 0.09);
-  c.lineWidth = lw;
-  c.strokeStyle = SHAPES.ink;
-  c.fillStyle = SHAPES.ink;
-  c.strokeText(t, off, off);
-  c.fillText(t, off, off);
-  c.strokeText(t, 0, 0);
-  c.fillStyle = fill;
-  c.fillText(t, 0, 0);
+  c.fillStyle = dark ? SHAPES.paper : SHAPES.ink;
+  c.rotate(-0.025);
+  c.fillText(t, 0, size * 0.04);
   c.restore();
 }
 

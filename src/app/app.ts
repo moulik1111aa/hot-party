@@ -97,6 +97,7 @@ export class App {
     this.back.look = kind === 'intro' || kind === 'results' ? 'print' : 'shapes';
     if (this.back.look === 'print') el.classList.add('print');
     if (kind !== 'lobby') this.lobbyView = null;
+    if (kind === 'intro' || kind === 'results') document.querySelector('.toast')?.remove(); // the intro shows the rules itself
     if (kind !== 'intro' && this.introTimer) {
       clearInterval(this.introTimer);
       this.introTimer = null;
@@ -1049,7 +1050,7 @@ export class App {
     const sorted = [...st.players].sort((a, b) => b.score - a.score);
     const top = sorted.slice(0, 3);
     const order = [top[1], top[0], top[2]];
-    const heights = [150, 210, 110];
+    const heights = [110, 150, 80];
     const places = [2, 1, 3];
     const me = this.client?.you;
     this.back.accent = '#FFD23F';
