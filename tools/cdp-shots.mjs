@@ -15,10 +15,10 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 await mkdir(out, { recursive: true });
 const server = createServer(async (req, res) => {
-  const path = decodeURIComponent(new URL(req.url, 'http://x').pathname);
+  const asked = decodeURIComponent(new URL(req.url, 'http://x').pathname), path = asked.endsWith('/') ? `${asked}index.html` : asked;
   try {
-    const body = await readFile(join(dist, path === '/' ? 'index.html' : path));
-    res.writeHead(200, { 'content-type': types[extname(path || '.html')] ?? 'application/octet-stream' });
+    const body = await readFile(join(dist, path));
+    res.writeHead(200, { 'content-type': types[extname(path)] ?? 'application/octet-stream' });
     res.end(body);
   } catch {
     res.writeHead(404);
