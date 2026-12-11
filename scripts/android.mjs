@@ -36,6 +36,8 @@ for (const p of perms) {
   const name = p.match(/name="([^"]+)"/)[1];
   if (!m.includes(`"${name}"`)) m = m.replace('</manifest>', `    ${p}\n</manifest>`);
 }
+// Games are drawn for portrait phones.
+if (!m.includes('screenOrientation')) m = m.replace(/<activity(\s)/, '<activity\n            android:screenOrientation="portrait"$1');
 if (!m.includes('usesCleartextTraffic')) m = m.replace('<application', '<application\n        android:usesCleartextTraffic="true"');
 writeFileSync(`${app}/AndroidManifest.xml`, m);
 

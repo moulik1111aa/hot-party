@@ -35,7 +35,7 @@ export type ToHost =
 /** Host to player screen. */
 export type ToPlayer =
   | { t: 'welcome'; you: number; resume: string; v: number }
-  | { t: 'refused'; why: 'full' | 'started' | 'version' | 'name' }
+  | { t: 'refused'; why: 'full' | 'started' | 'version' | 'name' | 'kicked' }
   | { t: 'lobby'; s: LobbyState }
   | { t: 'start'; game: string; seed: number; at: number; players: number[] } // at = host clock ms when play begins
   | { t: 'snap'; d: unknown; at: number; ack: number } // game state; ack = last input seq the host applied for you

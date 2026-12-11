@@ -34,9 +34,11 @@ export class Room {
   private game: string | null = null;
   private queue: string[] = [];
   private round = 0;
+  private mix = false; // a lined-up run of games, which ends on the podium
   private running: HostGame | null = null;
   private inGame: number[] = [];
   private phaseEnds = 0;
+  private seed = 0;
   private lastSnap = 0;
   private timer: ReturnType<typeof setInterval> | null = null;
   private now: () => number;
@@ -147,7 +149,7 @@ export class Room {
     this.lobby();
     // A player who comes back mid-game is told what is being played.
     if (this.running && (this.phase === 'play' || this.phase === 'intro') && this.inGame.includes(seat.id) && this.game) {
-      this.send(seat, { t: 'start', game: this.game, seed: 0, at: this.phaseEnds, players: this.inGame });
+      this.send(seat, { t: 'start', game: this.game, seed: this.seed, at: this.phaseEnds, players: this.inGame });
       this.running.rejoin?.(seat.id);
     }
   }
@@ -182,19 +184,30 @@ export class Room {
       this.lobby();
     } else if (c.do === 'start' && this.phase === 'lobby') {
       if (!this.game && this.queue.length) this.game = this.queue.shift()!;
+      this.mix = this.queue.length > 0;
       if (this.game) this.begin(this.game);
     } else if (c.do === 'skip' && (this.phase === 'play' || this.phase === 'intro')) {
       this.finish({ ranks: this.inGame.map((id) => ({ id, place: 1, points: 0 })), line: 'Game skipped' });
     } else if (c.do === 'kick' && typeof c.id === 'number') {
       const s = this.seats.get(c.id);
       if (s && !s.host) {
-        if (s.link) this.tr[s.link.tr].kick(s.link.id);
+        if (s.link) {
+          this.send(s, { t: 'refused', why: 'kicked' });
+          const { tr, id } = s.link;
+          setTimeout(() => this.tr[tr].kick(id), 200);
+        }
         this.seats.delete(s.id);
         this.lobby();
       }
     } else if (c.do === 'lobby') {
       this.phase = 'lobby';
       this.running = null;
+      this.queue = [];
+      this.mix = false;
+      this.lobby();
+    } else if (c.do === 'reset' && this.phase === 'lobby') {
+      for (const s of this.seats.values()) s.score = 0;
+      this.round = 0;
       this.lobby();
     }
   }
@@ -219,6 +232,7 @@ export class Room {
     const def = this.opt.games[game];
     this.inGame = [...this.seats.values()].filter((s) => s.online).map((s) => s.id);
     const seed = (Math.random() * 2 ** 31) | 0;
+    this.seed = seed;
     this.running = def.host();
     this.running.init(this.inGame, seed, {
       emit: (d) => this.all({ t: 'ev', d, at: this.now() }),
@@ -273,8 +287,8 @@ export class Room {
         this.phase = 'lobby';
         this.begin(this.queue.shift()!);
       } else {
-        this.phase = this.round > 1 ? 'podium' : 'lobby';
-        if (this.phase === 'lobby') this.game = null;
+        this.phase = this.mix ? 'podium' : 'lobby';
+        this.mix = false;
         this.lobby();
       }
     }
