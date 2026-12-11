@@ -419,11 +419,47 @@ class SparkView implements View {
         c.arc(sp.x, sp.y, 30, -Math.PI / 2, -Math.PI / 2 + TAU * s.fuse);
         c.stroke();
         if (s.fuse < 0.35 && Math.sin(t * 30) > 0) ctx.sound.tick();
-        if (!this.holding) text(c, 'Grab and flick!', sp.x, sp.y + 52, 14, '#fff', { weight: 700, shadow: true });
+        if (!this.holding) text(c, 'Grab and flick!', clamp(sp.x, 70, w - 70), sp.y + 52, 14, '#fff', { weight: 700, shadow: true });
       }
     } else if (s.mode !== 'over' && s.mode !== 'dead') {
       // the spark is elsewhere: show which way it is and how far
       const d = s.p - seat;
+      // the chain of phones, with the spark racing along the wire between them
+      const n = ctx.players.length, gap = Math.min(70, (w - 40) / n), pw = gap * 0.56, ph = pw * 1.7, cy = h * 0.5, x0 = w / 2 - (gap * (n - 1)) / 2;
+      c.save();
+      c.strokeStyle = 'rgba(155,93,229,.5)';
+      c.lineWidth = 3;
+      c.beginPath();
+      c.moveTo(x0, cy);
+      c.lineTo(x0 + gap * (n - 1), cy);
+      c.stroke();
+      c.setLineDash([6, 10]);
+      c.lineDashOffset = -t * 60 * s.dir;
+      c.strokeStyle = 'rgba(255,210,63,.8)';
+      c.stroke();
+      c.restore();
+      for (let i = 0; i < n; i++) {
+        const x = x0 + gap * i, here = i === s.p, mine = i === seat, pl = playerById(ctx, ctx.players[i].id);
+        if (here) glow(c, x, cy, ph * 1.1, '#FFD23F', 0.6 + Math.sin(t * 8) * 0.15);
+        rr(c, x - pw / 2, cy - ph / 2, pw, ph, pw * 0.22);
+        c.fillStyle = here ? '#3a2470' : '#1c1240';
+        c.fill();
+        c.strokeStyle = mine ? '#fff' : here ? '#FFD23F' : rgba(pl.color, 0.7);
+        c.lineWidth = mine ? 3 : 2;
+        c.stroke();
+        rr(c, x - pw / 2 + 4, cy - ph / 2 + 6, pw - 8, ph - 14, pw * 0.12);
+        c.fillStyle = here ? 'rgba(255,210,63,.18)' : rgba(pl.color, 0.12);
+        c.fill();
+        if (here) {
+          const bx = x + Math.sin(t * 7) * pw * 0.12, by = cy + Math.cos(t * 5) * ph * 0.12;
+          glow(c, bx, by, 16, '#fff', 0.9);
+          c.fillStyle = '#fff';
+          c.beginPath();
+          c.arc(bx, by, 5, 0, TAU);
+          c.fill();
+        }
+        text(c, mine ? 'You' : pl.name.slice(0, 6), x, cy + ph / 2 + 14, 11, mine ? '#fff' : 'rgba(255,255,255,.6)', { weight: mine ? 700 : 500, max: gap - 2 });
+      }
       text(c, d === 0 ? '' : `${Math.abs(d) === 1 ? 'Next door' : `${Math.abs(d)} phones away`} ${d > 0 ? '›' : '‹'}`, w / 2, 120, 15, 'rgba(255,255,255,.6)', { weight: 600 });
       const coming = (d === -1 && s.dir > 0) || (d === 1 && s.dir < 0);
       if (coming) {
