@@ -7,20 +7,25 @@ import { rng, type GameDef, type HostApi, type HostGame, type Rank, type View, t
 import { banner, playerById, pointer, scoreRow, timeBar } from './kit.ts';
 
 export const COLS = 9, ROWS = 11;
-const ROUND_MS = 75000, BREAK_MS = 3500, STEP_MS = 150, ARROWS = 3;
+const ROUND_MS = 45000, HINT_MS = 15000, BREAK_MS = 3500, STEP_MS = 150, ARROWS = 3, GOLD_PTS = 3;
+/** Big rooms (6-8) have two or three runners a side: more shards, and the chest needs two of them. */
+export const shardCount = (n: number) => (n >= 6 ? 6 : 4);
+const keysNeeded = (n: number) => (n >= 6 ? 2 : 1);
+const SHARD_COL = '#C77DFF';
 export const DIRS = [[0, -1], [1, 0], [0, 1], [-1, 0]] as const; // up right down left
 const WALL = [1, 2, 4, 8];
 const TEAM_COL = ['#FF6B6B', '#4CC9F0'];
 const TEAM_NAME = ['Red', 'Blue'];
 
-export interface Maze { w: Uint8Array; starts: [number, number][]; gold: [number, number] }
+export interface Maze { w: Uint8Array; starts: [number, number][]; gold: [number, number]; shards: [number, number][] }
 const at = (x: number, y: number) => y * COLS + x;
 
 /** The round's maze: walls per cell (1 up, 2 right, 4 down, 8 left), team starts and the treasure. Same on every screen. */
-export function maze(seed: number, round: number): Maze {
+export function maze(seed: number, round: number, players = 4): Maze {
   const r = rng(seed * 13 + round * 977 + 1), w = new Uint8Array(COLS * ROWS).fill(15), seen = new Uint8Array(COLS * ROWS);
-  const stack: [number, number][] = [[0, ROWS - 1]];
-  seen[at(0, ROWS - 1)] = 1;
+  // carve from the middle so neither team's corner is the root of the maze
+  const mx = COLS >> 1, my = ROWS >> 1, stack: [number, number][] = [[mx, my]];
+  seen[at(mx, my)] = 1;
   while (stack.length) {
     const [x, y] = stack[stack.length - 1];
     const opts = [0, 1, 2, 3].filter((d) => {
@@ -54,7 +59,19 @@ export function maze(seed: number, round: number): Maze {
       best = i;
     }
   }
-  return { w, starts, gold: [best % COLS, Math.floor(best / COLS)] };
+  // shards: side prizes off the way, about as far from both starts, so either team can detour for them
+  const shards: [number, number][] = [], want = shardCount(players);
+  // fair spots first (about as far from both starts); relax step by step so there are always enough
+  for (const [tol, gap, far] of [[2, 3, 3], [4, 2, 2], [99, 1, 1]]) {
+    const cand: number[] = [];
+    for (let i = 0; i < COLS * ROWS; i++) if (i !== best && da[i] >= far && db[i] >= far && Math.abs(da[i] - db[i]) <= tol) cand.push(i);
+    while (shards.length < want && cand.length) {
+      const i = cand.splice(Math.floor(r() * cand.length), 1)[0];
+      if (shards.some(([x, y]) => Math.abs(x - (i % COLS)) + Math.abs(y - Math.floor(i / COLS)) < gap)) continue;
+      shards.push([i % COLS, Math.floor(i / COLS)]);
+    }
+  }
+  return { w, starts, gold: [best % COLS, Math.floor(best / COLS)], shards };
 }
 export function open(m: Uint8Array, x: number, y: number, d: number): boolean {
   return !(m[at(x, y)] & WALL[d]);
@@ -78,7 +95,7 @@ export function dist(m: Uint8Array, from: [number, number]): number[] {
 
 interface Arrow { x: number; y: number; d: number }
 interface Pos { id: number; x: number; y: number; team: number }
-interface Snap { ph: 'play' | 'won' | 'timeout'; round: number; rounds: number; ends: number; team: number; nav: number[]; me: Pos; ps: Pos[]; arrows: Arrow[]; winner: number; wins: [number, number]; by: number }
+interface Snap { ph: 'play' | 'won' | 'timeout'; round: number; rounds: number; ends: number; team: number; nav: number[]; me: Pos; ps: Pos[]; arrows: Arrow[]; winner: number; wins: [number, number]; by: number; got: number; fin: boolean; hint: boolean; key: boolean; need: number; na: number }
 
 class WhisperHost implements HostGame {
   private api!: HostApi;
@@ -96,6 +113,9 @@ class WhisperHost implements HostGame {
   private wins: [number, number] = [0, 0];
   private winner = -1;
   private by = 0;
+  private got = 0; // bit per shard already taken this round
+  private keys: [number, number] = [0, 0]; // shards each team holds this round; the chest opens at keysNeeded
+  private mine = new Map<number, number>(); // points each player picked up, for the MVP line
   private finished = false;
 
   init(players: number[], seed: number, api: HostApi): void {
@@ -104,23 +124,34 @@ class WhisperHost implements HostGame {
     const r = rng(seed);
     this.players = [...players].sort(() => r() - 0.5);
     this.players.forEach((p, i) => this.teams.set(p, i % 2));
-    // enough rounds that most players get to navigate once
-    this.rounds = clamp(Math.ceil(players.length / 2), 3, 4);
+    // every player navigates at least once; teams of two navigate twice each
+    const size = Math.ceil(players.length / 2);
+    this.rounds = size === 2 ? 4 : size;
+    for (const p of players) this.mine.set(p, 0);
     this.start(api.now());
   }
 
+  private open(t: number): boolean {
+    return this.keys[t] >= keysNeeded(this.players.length);
+  }
+  /** A smaller team (odd rooms) gets one more arrow, quicker feet and double shards. */
+  private small(t: number): boolean {
+    return this.team(t).length < this.team(1 - t).length;
+  }
   private team(t: number): number[] {
     return this.players.filter((p) => this.teams.get(p) === t);
   }
 
   private start(now: number): void {
-    this.m = maze(this.seed, this.round);
+    this.m = maze(this.seed, this.round, this.players.length);
     for (const t of [0, 1]) {
       const members = this.team(t);
       this.nav[t] = members[this.round % members.length];
       for (const p of members) this.pos.set(p, { x: this.m.starts[t][0], y: this.m.starts[t][1], next: 0 });
     }
     this.arrows = [[], []];
+    this.got = 0;
+    this.keys = [0, 0];
     this.ph = 'play';
     this.ends = now + ROUND_MS;
     this.winner = -1;
@@ -143,7 +174,7 @@ class WhisperHost implements HostGame {
         else list[i].d++;
       } else {
         list.push({ x, y, d: 0 });
-        if (list.length > ARROWS) list.shift();
+        if (list.length > ARROWS + (this.small(t) ? 1 : 0)) list.shift();
       }
       return;
     }
@@ -152,14 +183,27 @@ class WhisperHost implements HostGame {
     if (now < p.next || !open(this.m.w, p.x, p.y, m.mv)) return;
     p.x += DIRS[m.mv][0];
     p.y += DIRS[m.mv][1];
-    p.next = now + STEP_MS;
-    if (p.x === this.m.gold[0] && p.y === this.m.gold[1]) {
-      this.wins[t]++;
+    p.next = now + (this.small(t) ? STEP_MS * 0.75 : STEP_MS);
+    const mult = this.round === this.rounds - 1 ? 2 : 1; // the last round pays double: always a way back
+    const k = this.m.shards.findIndex(([x, y]) => x === p.x && y === p.y);
+    if (k >= 0 && !(this.got & (1 << k))) {
+      this.got |= 1 << k;
+      this.keys[t]++;
+      const pts = mult * (this.small(t) ? 2 : 1); // the short-handed team's shards are worth double
+      this.wins[t] += pts;
+      this.mine.set(pid, (this.mine.get(pid) ?? 0) + pts);
+      this.api.emit({ e: 'shard', team: t, by: pid, k, pts });
+    }
+    if (p.x === this.m.gold[0] && p.y === this.m.gold[1] && !this.open(t)) this.api.to(pid, { e: 'locked' });
+    else if (p.x === this.m.gold[0] && p.y === this.m.gold[1]) {
+      this.wins[t] += GOLD_PTS * mult;
+      this.mine.set(pid, (this.mine.get(pid) ?? 0) + GOLD_PTS * mult);
+      this.mine.set(this.nav[t], (this.mine.get(this.nav[t]) ?? 0) + GOLD_PTS * mult);
       this.winner = t;
       this.by = pid;
       this.ph = 'won';
       this.ends = now + BREAK_MS;
-      this.api.emit({ e: 'gold', team: t, by: pid });
+      this.api.emit({ e: 'gold', team: t, by: pid, pts: GOLD_PTS * mult });
     }
   }
 
@@ -188,7 +232,7 @@ class WhisperHost implements HostGame {
     }
     return {
       ph: this.ph, round: this.round, rounds: this.rounds, ends: this.ends, team: t, nav: [...this.nav], me: { id: pid, x: me.x, y: me.y, team: t }, ps,
-      arrows: this.arrows[t], winner: this.winner, wins: [...this.wins] as [number, number], by: this.by,
+      arrows: this.arrows[t], winner: this.winner, wins: [...this.wins] as [number, number], by: this.by, got: this.got, fin: this.round === this.rounds - 1, key: this.open(t), need: keysNeeded(this.players.length) - this.keys[t], na: ARROWS + (this.small(t) ? 1 : 0), hint: this.ph === 'play' && this.api.now() > this.ends - HINT_MS,
     };
   }
 
@@ -199,7 +243,9 @@ class WhisperHost implements HostGame {
       const t = this.teams.get(id)!;
       return { id, place: best < 0 || t === best ? 1 : 2, points: best < 0 ? 6 : t === best ? 10 : 4 };
     });
-    return { ranks, line: best < 0 ? `A draw, ${this.wins[0]} rounds each` : `Team ${TEAM_NAME[best]} found ${this.wins[best as 0 | 1]} of ${this.rounds} treasures` };
+    const mvp = [...this.mine.entries()].sort((a, b) => b[1] - a[1])[0];
+    const star = mvp && mvp[1] > 0 ? ` · MVP ${this.api.name(mvp[0])}` : '';
+    return { ranks, line: (best < 0 ? `A draw, ${this.wins[0]} points each` : `Team ${TEAM_NAME[best]} wins ${this.wins[best as 0 | 1]} to ${this.wins[1 - best]}`) + star };
   }
 }
 
@@ -277,11 +323,11 @@ class WhisperView implements View {
     const s = d as Snap;
     if (s.round !== this.mRound) {
       this.mRound = s.round;
-      this.m = maze(this.ctx.seed, s.round);
+      this.m = maze(this.ctx.seed, s.round, this.ctx.players.length);
       this.seenCells.clear();
       this.draw.clear();
       const nav = s.nav[s.team] === this.ctx.me;
-      this.bannerText = nav ? 'You are the navigator' : `${playerById(this.ctx, s.nav[s.team]).name} navigates`;
+      this.bannerText = (s.fin ? 'Final round, double points! ' : '') + (nav ? 'You are the navigator' : `${playerById(this.ctx, s.nav[s.team]).name} navigates`);
       this.bannerAt = this.t;
     }
     const key = JSON.stringify(s.arrows);
@@ -293,11 +339,26 @@ class WhisperView implements View {
   }
 
   ev(d: unknown): void {
-    const e = d as { e: string; team: number; by: number };
+    const e = d as { e: string; team: number; by: number; pts: number };
     const { ctx } = this, s = this.s;
-    if (e.e === 'gold') {
+    if (e.e === 'locked') {
+      this.bannerText = 'Locked! Grab shards first';
+      this.bannerAt = this.t;
+      ctx.sound.bad();
+      ctx.fx.shake(5);
+    } else if (e.e === 'shard') {
       const mine = s?.team === e.team;
-      this.bannerText = mine ? `${playerById(ctx, e.by).name} found it!` : `Team ${TEAM_NAME[e.team]} got there first`;
+      if (e.by === ctx.me || (mine && this.isNav())) {
+        this.bannerText = s && s.need === 1 ? `Shard +${e.pts}, chest unlocked!` : `Shard +${e.pts}`;
+        this.bannerAt = this.t;
+      }
+      if (mine) {
+        ctx.sound.pop();
+        ctx.sound.buzz(20);
+      }
+    } else if (e.e === 'gold') {
+      const mine = s?.team === e.team;
+      this.bannerText = mine ? `${playerById(ctx, e.by).name} found it! +${e.pts}` : `Team ${TEAM_NAME[e.team]} got there first`;
       this.bannerAt = this.t;
       if (mine) {
         ctx.fx.confetti(this.w, 90, ['#FFD23F', TEAM_COL[e.team], '#fff']);
@@ -456,7 +517,25 @@ class WhisperView implements View {
     if (nav || reveal || Math.abs(gx - s.me.x) + Math.abs(gy - s.me.y) <= 2) {
       glow(c, X(gx), Y(gy), cs * 1.4, '#FFD23F', 0.7 + Math.sin(t * 4) * 0.2);
       gem(c, X(gx), Y(gy) + Math.sin(t * 3) * cs * 0.05, cs * 0.3, '#FFD23F', t);
+      if (!s.key && s.ph === 'play') {
+        // a padlock until my team holds a shard
+        const lx = X(gx) + cs * 0.24, ly = Y(gy) + cs * 0.2, k = cs * 0.13;
+        c.strokeStyle = '#fff';
+        c.lineWidth = Math.max(1.5, k * 0.35);
+        c.beginPath();
+        c.arc(lx, ly - k * 0.6, k * 0.6, Math.PI, 0);
+        c.stroke();
+        rr(c, lx - k, ly - k * 0.6, k * 2, k * 1.6, k * 0.3);
+        c.fillStyle = '#fff';
+        c.fill();
+      }
     }
+    // shards: side prizes, glowing through the fog only up close
+    m.shards.forEach(([sx, sy], k) => {
+      if (s.got & (1 << k)) return;
+      if (!(nav || reveal || Math.abs(sx - s.me.x) + Math.abs(sy - s.me.y) <= 2)) return;
+      gem(c, X(sx), Y(sy) + Math.sin(t * 3 + k) * cs * 0.04, cs * 0.2, SHARD_COL, t + k);
+    });
     // starts
     s.nav.forEach((_, tm) => {
       const [sx, sy] = m.starts[tm];
@@ -510,17 +589,43 @@ class WhisperView implements View {
       g.addColorStop(1, 'rgba(11,22,38,.92)');
       c.fillStyle = g;
       c.fillRect(0, 0, w, h);
+      if (s.hint) {
+        // last seconds: the treasure calls out, a golden pointer shows its way (as the crow flies)
+        // points at the treasure, or while locked at the nearest shard still out there
+        let tx = gx, ty = gy;
+        if (!s.key) {
+          let bd = Infinity;
+          m.shards.forEach(([sx, sy], k) => {
+            const dd = Math.hypot(sx - s.me.x, sy - s.me.y);
+            if (!(s.got & (1 << k)) && dd < bd) [bd, tx, ty] = [dd, sx, sy];
+          });
+        }
+        const a = Math.atan2(ty - this.cam.y, tx - this.cam.x), R = cs * 1.35, px = fx + Math.cos(a) * R, py = fy + Math.sin(a) * R;
+        glow(c, px, py, cs * 0.7, '#FFD23F', 0.6 + 0.3 * Math.sin(t * 8));
+        c.save();
+        c.translate(px, py);
+        c.rotate(a + Math.PI / 2);
+        c.fillStyle = '#FFD23F';
+        c.beginPath();
+        c.moveTo(0, -cs * 0.22);
+        c.lineTo(cs * 0.16, cs * 0.12);
+        c.lineTo(-cs * 0.16, cs * 0.12);
+        c.closePath();
+        c.fill();
+        c.restore();
+      }
     }
     c.restore();
+    if (s.hint && s.ph === 'play' && !nav) text(c, s.key ? 'The treasure calls! Follow the gold pointer' : 'Hurry! The pointer shows a shard', w / 2, 108, 12, '#FFD23F', { weight: 700, shadow: true, max: w - 20 });
 
     // HUD
     if (s.ph === 'play') timeBar(c, w, (s.ends - now) / ROUND_MS, TEAM_COL[s.team]);
     rr(c, 12, 22, w - 24, 64, 16);
     c.fillStyle = 'rgba(5,15,30,.6)';
     c.fill();
-    text(c, `Team ${TEAM_NAME[s.team]}`, 26, 42, 18, TEAM_COL[s.team], { align: 'left', weight: 700 });
-    text(c, nav ? 'You see the maze. Tap squares to drop arrows' : 'Follow your arrows to the treasure', 26, 66, 12, 'rgba(255,255,255,.8)', { align: 'left' });
-    text(c, `Round ${s.round + 1} of ${s.rounds}`, w - 26, 42, 12, 'rgba(255,255,255,.6)', { align: 'right' });
+    text(c, `Team ${TEAM_NAME[s.team]}${s.na > ARROWS ? ' · shards x2' : ''}`, 26, 42, 18, TEAM_COL[s.team], { align: 'left', weight: 700, max: w - 150 });
+    text(c, !s.key ? (s.need > 1 ? `Chest locked: grab ${s.need} shards` : 'Chest locked: grab a shard first') : nav ? 'Chest open! Guide them to the treasure' : 'Chest open! Follow arrows to the treasure', 26, 66, 12, s.key ? '#3DDC97' : 'rgba(255,255,255,.8)', { align: 'left', max: w - 130 });
+    text(c, s.fin ? 'Final round x2' : `Round ${s.round + 1} of ${s.rounds}`, w - 26, 42, 12, s.fin ? '#FFD23F' : 'rgba(255,255,255,.6)', { align: 'right', weight: s.fin ? 700 : 400 });
     text(c, `${s.wins[0]} : ${s.wins[1]}`, w - 26, 66, 16, '#fff', { align: 'right', weight: 700 });
     if (nav) {
       // compass rose in the space under the map, and the arrows still in hand
@@ -548,8 +653,8 @@ class WhisperView implements View {
         c.restore();
         text(c, 'N', cx, cy - R - 10, 13, '#FFD23F', { weight: 700 });
       }
-      for (let k = 0; k < ARROWS; k++) {
-        const used = k < s.arrows.length, x = w / 2 + (k - 1) * 40, y = h - 104;
+      for (let k = 0; k < s.na; k++) {
+        const used = k < s.arrows.length, x = w / 2 + (k - (s.na - 1) / 2) * 40, y = h - 104;
         c.save();
         c.translate(x, y);
         if (!used) glow(c, 0, 0, 22, TEAM_COL[s.team], 0.5);
@@ -566,7 +671,7 @@ class WhisperView implements View {
         c.fill();
         c.restore();
       }
-      text(c, `${ARROWS - s.arrows.length} arrows left. Tap a square, tap again to turn`, w / 2, h - 74, 12, 'rgba(255,255,255,.75)', { max: w - 20 });
+      text(c, `${s.na - s.arrows.length} arrows left. Tap a square, tap again to turn`, w / 2, h - 74, 12, 'rgba(255,255,255,.75)', { max: w - 20 });
       text(c, 'No talking! Arrows only', w / 2, h - 50, 15, '#FFD23F', { weight: 700 });
     } else if (s.ph === 'play') {
       for (const b of this.pad()) {
@@ -613,7 +718,7 @@ export const whisperMap: GameDef = {
   max: 8,
   kind: 'Teams',
   blurb: 'One teammate sees the maze. Everyone else sees fog and the arrows they drop.',
-  how: ['Two teams race to the same treasure', 'The navigator sees the whole maze and drops 3 arrows', 'Runners only see fog and arrows. No talking!'],
+  how: ['Race the other team to the treasure (3 pts). Last round x2', 'Your chest stays locked until your team grabs a shard (1 pt)', 'Navigator sees all, drops 3 arrows. Runners see fog. No talking!'],
   accent: '#4CC9F0',
   host: () => new WhisperHost(),
   view: () => new WhisperView(),

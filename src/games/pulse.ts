@@ -1,11 +1,12 @@
-// Pulse Auction: five lots. Everyone holds a thumb down to bid; holding burns your heat.
+// Pulse Auction: eight lots. Everyone holds a thumb down to bid; holding burns your heat.
 // The last thumb still down wins the lot. You cannot see anyone else's heat.
+// Everyone who misses a lot cools off and gets heat back; leftover heat scores at the end. The last lot is doubled.
 
 import { TAU, P, bg, blob, clamp, easeBack, easeOut, gem, glow, mix, panel, rgba, ring, rr, stars, text, vignette, type C2D } from '../render/draw.ts';
 import { rankByScore, rng, type GameDef, type HostApi, type HostGame, type View, type ViewCtx } from './api.ts';
 import { banner, playerById, pointer, scoreRow } from './kit.ts';
 
-const LOTS = 5, READY = 3000, MIN_HOLD = 1200, WON_MS = 2600;
+const LOTS = 8, READY = 3000, MIN_HOLD = 1200, WON_MS = 2600, REFUEL = 12, HEAT_PER_POINT = 10;
 type Ph = 'ready' | 'bid' | 'won';
 interface Lot { val: number; mystery: boolean; kind: number }
 interface Snap { ph: Ph; lot: number; lots: { v: number | null; k: number; m: boolean; w: number }[]; ends: number; since: number; hold: number[]; heat: number; scores: Record<number, number>; winner: number; won: number | null }
@@ -32,7 +33,8 @@ class PulseHost implements HostGame {
     const r = rng(seed);
     const mystery = Math.floor(r() * LOTS);
     for (let i = 0; i < LOTS; i++) {
-      const val = i === mystery ? Math.floor(r() * 18) - 5 : 3 + Math.floor(r() * 7) + (i === LOTS - 1 ? 3 : 0);
+      const base = i === mystery ? Math.floor(r() * 18) - 6 : 2 + Math.floor(r() * 7);
+      const val = i === LOTS - 1 ? base * 2 : base; // the final lot is doubled
       this.lots.push({ val, mystery: i === mystery, kind: Math.floor(r() * 4) });
     }
     for (const p of players) {
@@ -98,6 +100,8 @@ class PulseHost implements HostGame {
     this.wonBy = pid;
     this.winners[this.lot] = pid;
     if (pid >= 0) this.scores.set(pid, (this.scores.get(pid) ?? 0) + lot.val);
+    // everyone who missed the lot cools off a little: heat comes back
+    for (const p of this.players) if (p !== pid) this.heat.set(p, Math.min(100, (this.heat.get(p) ?? 0) + REFUEL));
     this.ph = 'won';
     this.ends = now + WON_MS;
     this.bidding.clear();
@@ -122,10 +126,12 @@ class PulseHost implements HostGame {
   done() {
     if (!this.finished) return null;
     const total = new Map<number, number>();
-    for (const p of this.players) total.set(p, (this.scores.get(p) ?? 0) + Math.floor((this.heat.get(p) ?? 0) / 20));
+    for (const p of this.players) total.set(p, (this.scores.get(p) ?? 0) + Math.floor((this.heat.get(p) ?? 0) / HEAT_PER_POINT));
     const ranks = rankByScore(total);
     const best = ranks[0];
-    return { ranks, line: best ? `${this.api.name(best.id)} won the auction with ${total.get(best.id)}` : 'Nobody won' };
+    const top = ranks.filter((r) => r.place === 1).map((r) => this.api.name(r.id));
+    if (!best) return { ranks, line: 'Nobody won' };
+    return { ranks, line: top.length > 1 ? `${top.join(' and ')} tied with ${total.get(best.id)}` : `${top[0]} won the auction with ${total.get(best.id)}` };
   }
 }
 
@@ -143,6 +149,7 @@ class PulseView implements View {
   private bannerText = '';
   private heatShown = 100;
   private outAt = new Map<number, number>();
+  private coolAt = -9;
   private t = 0;
 
   mount(canvas: HTMLCanvasElement, ctx: ViewCtx): void {
@@ -185,6 +192,7 @@ class PulseView implements View {
       }
     } else if (e.e === 'won') {
       const cx = this.w / 2, cy = this.h * 0.36;
+      if (e.id !== this.ctx.me) this.coolAt = t;
       if (e.id >= 0) {
         const p = playerById(this.ctx, e.id);
         this.bannerText = e.id === this.ctx.me ? (e.v < 0 ? `Ouch, ${e.v}` : `You win +${e.v}`) : `${p.name} wins`;
@@ -228,6 +236,7 @@ class PulseView implements View {
         blob(c, x, y + 2, lw * 0.3, wp.color, t, { seed: i, shadow: false });
         c.restore();
       } else text(c, l.v === null ? '?' : String(l.v), x, y + 1, lw * 0.42, l.v !== null && l.v < 0 ? '#FF4D6D' : '#fff', { weight: 700 });
+      if (i === LOTS - 1) text(c, 'x2', x + lw / 2 - 2, y + lw / 2 - 2, 11, '#FFD23F', { weight: 800, shadow: true });
       if (cur) {
         c.strokeStyle = rgba('#FFD23F', 0.8 + 0.2 * Math.sin(t * 6));
         c.lineWidth = 2;
@@ -248,7 +257,8 @@ class PulseView implements View {
     glow(c, cx, cy + bob, R * (2.6 + intensity * 1.5), s.ph === 'bid' ? '#FF6A3D' : col, 0.7 + intensity * 0.3);
     if (s.ph !== 'won' || s.winner < 0) gem(c, cx, cy + bob, R, col, t);
     text(c, lot.v === null ? '?' : (lot.v > 0 ? '+' : '') + lot.v, cx, cy + R * 1.75, R * 0.62, lot.v !== null && lot.v < 0 ? '#FF4D6D' : '#fff', { weight: 700, shadow: true });
-    text(c, lot.m ? 'Mystery lot: could be good, could be bad' : `Lot ${s.lot + 1} of ${LOTS}`, cx, cy + R * 2.35, 14, 'rgba(255,255,255,.7)');
+    const last = s.lot === LOTS - 1;
+    text(c, lot.m ? 'Mystery lot: could be good, could be bad' : last ? `Final lot: DOUBLE value` : `Lot ${s.lot + 1} of ${LOTS}`, cx, cy + R * 2.35, 14, last ? '#FFD23F' : 'rgba(255,255,255,.7)', { weight: last ? 700 : 400 });
 
     // everyone in a row: lit while their thumb is down
     const ps = ctx.players, gap = Math.min(64, (w - 30) / ps.length), rowY = h * 0.6;
@@ -287,6 +297,9 @@ class PulseView implements View {
     c.fill();
     text(c, `${Math.round(this.heatShown)}`, tx, ty - 12, 13, '#FFD23F', { weight: 700 });
     text(c, 'heat', tx, ty + th + 12, 11, 'rgba(255,255,255,.6)');
+    text(c, `+${Math.floor(s.heat / HEAT_PER_POINT)} pts at end`, tx - 18, ty + th + 27, 10, 'rgba(255,210,63,.75)', { align: 'left' });
+    const ck = t - this.coolAt;
+    if (ck < 1.4) text(c, `+${REFUEL} cool-off`, tx + 16, ty + th * 0.4 - ck * 30, 13, '#4CC9F0', { weight: 700, align: 'left', alpha: 1 - ck / 1.4 });
 
     // the pad
     const px = w / 2, py = h * 0.84, pr = Math.min(w * 0.2, h * 0.095) * (1 - this.press * 0.08);
@@ -317,8 +330,8 @@ export const pulseAuction: GameDef = {
   min: 3,
   max: 8,
   kind: 'Bluff',
-  blurb: 'Hold to bid. Holding burns your heat. Last thumb down wins.',
-  how: ['Hold the pad when the lot appears', 'Holding burns heat, and nobody sees yours', 'Last thumb still down wins the lot'],
+  blurb: 'Hold to bid on 8 lots. Holding burns secret heat. Last thumb down wins.',
+  how: ['Hold the pad to bid. Last thumb still down wins the lot', 'Holding burns heat; nobody sees yours. Losers cool off +12', 'Leftover heat scores at the end. Final lot is doubled'],
   accent: '#FF9F1C',
   host: () => new PulseHost(),
   view: () => new PulseView(),

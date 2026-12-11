@@ -2,11 +2,16 @@
 // chord together: each chord note held by a different player, and nobody off the chord. Listen!
 
 import { TAU, bg, blob, clamp, glow, mix, rgba, rr, text, vignette, type C2D } from '../render/draw.ts';
-import { rng, type GameDef, type HostApi, type HostGame, type View, type ViewCtx } from './api.ts';
+import { rankByScore, rng, type GameDef, type HostApi, type HostGame, type View, type ViewCtx } from './api.ts';
 import { banner, playerById, pointer, scoreRow, timeBar } from './kit.ts';
 import type { Voice } from '../ui/sound.ts';
 
-const ROUNDS = 6, ROUND_MS = 24000, LOCK_MS = 1300, BREAK_MS = 2600, TOL = 0.4;
+// The game runs on a clock: chords keep coming until PLAY_MS is used up (at most MAX_ROUNDS).
+const MAX_ROUNDS = 10, PLAY_MS = 110000, LOCK_MS = 1300, BREAK_MS = 2600, TOL = 0.4;
+/** Seconds per chord grow with the room, since big rooms take longer to settle. */
+const roundMs = (n: number) => 16000 + 1500 * n;
+/** Players that must be on the chord: everyone in small rooms, a little slack in big ones. */
+export const needOn = (n: number) => (n <= 4 ? n : n <= 6 ? n - 1 : n - 2);
 const LOW = 55, HIGH = 79; // MIDI notes the slider covers (G3 to G5)
 export const NOTE = ['C', 'C#', 'D', 'Eb', 'E', 'F', 'F#', 'G', 'Ab', 'A', 'Bb', 'B'];
 const CHORDS: { name: string; iv: number[] }[] = [
@@ -24,7 +29,7 @@ export const pcDist = (m: number, pc: number) => {
   return Math.min(d, 12 - d);
 };
 
-interface Snap { ph: 'hunt' | 'found' | 'missed'; round: number; ends: number; root: number; name: string; pcs: number[]; covered: number; lock: number; on: boolean; found: number; scores: Record<number, number> }
+interface Snap { ph: 'hunt' | 'found' | 'missed'; round: number; ends: number; dur: number; root: number; name: string; pcs: number[]; covered: number; onN: number; need: number; n: number; lock: number; on: boolean; found: number; last: boolean; scores: Record<number, number> }
 
 class ChordHost implements HostGame {
   private api!: HostApi;
@@ -41,13 +46,19 @@ class ChordHost implements HostGame {
   private covered = 0;
   private found = 0;
   private scores = new Map<number, number>();
-  private touched = new Set<number>();
+  private since = new Map<number, { k: number; at: number }>(); // when each player settled on their current chord note
+  private onN = 0;
+  private t0 = 0;
+  private dur = 0;
+  private final = false;
   private finished = false;
 
   init(players: number[], seed: number, api: HostApi): void {
     this.api = api;
     this.players = players;
     this.r = rng(seed);
+    this.t0 = api.now();
+    this.dur = roundMs(players.length);
     for (const p of players) {
       this.pitch.set(p, LOW + this.r() * (HIGH - LOW));
       this.scores.set(p, 0);
@@ -63,62 +74,74 @@ class ChordHost implements HostGame {
     this.root = Math.floor(this.r() * 12);
     this.pcs = this.chord.iv.map((i) => (this.root + i) % 12);
     this.ph = 'hunt';
-    this.ends = now + ROUND_MS;
+    this.ends = now + this.dur;
+    // the final chord is known when it starts: it is the one after which a full chord no longer fits
+    this.final = this.round + 1 >= MAX_ROUNDS || now - this.t0 + 2 * this.dur + BREAK_MS > PLAY_MS;
     this.lockSince = -1;
-    this.touched.clear();
+    this.since.clear();
   }
+
 
   input(pid: number, d: unknown): void {
     const p = (d as { p?: number })?.p;
     if (typeof p === 'number' && isFinite(p)) {
       this.pitch.set(pid, clamp(p, LOW, HIGH));
-      this.touched.add(pid);
     }
   }
 
   /** How many chord notes are held by different players, and whether everyone is on the chord. */
-  private check(): { covered: number; all: boolean } {
+  private check(now: number): { covered: number; onN: number } {
     const onTone = new Map<number, number>(); // player -> chord note index
     for (const p of this.players) {
       const m = this.pitch.get(p)!;
       const k = this.pcs.findIndex((pc) => pcDist(m, pc) <= TOL);
       if (k >= 0) onTone.set(p, k);
+      const was = this.since.get(p);
+      if (k < 0) this.since.delete(p);
+      else if (!was || was.k !== k) this.since.set(p, { k, at: now });
     }
-    const covered = new Set(onTone.values()).size;
-    return { covered, all: onTone.size === this.players.length };
+    return { covered: new Set(onTone.values()).size, onN: onTone.size };
   }
 
   tick(_dt: number, now: number): void {
     if (this.finished) return;
     if (this.ph === 'hunt') {
-      const { covered, all } = this.check();
+      const { covered, onN } = this.check(now);
       this.covered = covered;
-      const ok = covered === this.pcs.length && all;
+      this.onN = onN;
+      const ok = covered === this.pcs.length && onN >= needOn(this.players.length);
       if (ok && this.lockSince < 0) this.lockSince = now;
       if (!ok) this.lockSince = -1;
       if (ok && now - this.lockSince >= LOCK_MS) {
-        const fast = Math.max(0, Math.round((this.ends - now) / 4000));
-        for (const p of this.players) this.scores.set(p, (this.scores.get(p) ?? 0) + 3 + fast + (this.touched.has(p) ? 1 : 0));
+        const fast = Math.max(0, Math.round((this.ends - now) / 5000));
+        // everyone on the chord scores; the steadiest holder (anchor) and the one who completed it (closer) get a bonus
+        const on = [...this.since.entries()].sort((a, b) => a[1].at - b[1].at).map(([p]) => p);
+        const anchor = on[0], closer = on[on.length - 1];
+        const mult = this.final ? 2 : 1;
+        for (const p of on) this.scores.set(p, (this.scores.get(p) ?? 0) + (2 + fast + (p === anchor ? 2 : 0) + (p === closer && p !== anchor ? 3 : 0)) * mult);
         this.found++;
         this.ph = 'found';
         this.ends = now + BREAK_MS;
-        this.api.emit({ e: 'found', fast });
+        this.api.emit({ e: 'found', fast, anchor, closer, mult });
       } else if (now >= this.ends) {
         this.ph = 'missed';
         this.ends = now + BREAK_MS;
         this.api.emit({ e: 'missed' });
       }
     } else if (now >= this.ends) {
-      this.round++;
-      if (this.round >= ROUNDS) this.finished = true;
-      else this.next(now);
+      if (this.final) this.finished = true;
+      else {
+        this.round++;
+        this.next(now);
+      }
     }
   }
 
   snapshot(pid: number): Snap {
     const m = this.pitch.get(pid) ?? LOW;
     return {
-      ph: this.ph, round: this.round, ends: this.ends, root: this.root, name: this.chord.name, pcs: this.pcs, covered: this.covered,
+      ph: this.ph, round: this.round, ends: this.ends, dur: this.dur, root: this.root, name: this.chord.name, pcs: this.pcs, covered: this.covered,
+      onN: this.onN, need: needOn(this.players.length), n: this.players.length, last: this.final,
       lock: this.lockSince >= 0 ? clamp((this.api.now() - this.lockSince) / LOCK_MS, 0, 1) : 0,
       on: this.pcs.some((pc) => pcDist(m, pc) <= TOL), found: this.found, scores: Object.fromEntries(this.scores),
     };
@@ -126,9 +149,11 @@ class ChordHost implements HostGame {
 
   done() {
     if (!this.finished) return null;
-    const ranks = this.players.map((id) => ({ id, place: 1, points: Math.min(10, 2 + this.found + (this.scores.get(id)! > 0 ? 1 : 0)) }));
-    // co-op: everyone shares the result; players who never touched their slider rank lower
-    return { ranks, line: `The room found ${this.found} of ${ROUNDS} chords together` };
+    // the room shares the chords, but your own ear decides your place
+    const ranks = rankByScore(this.scores);
+    const top = ranks.filter((r) => r.place === 1).map((r) => this.api.name(r.id));
+    const who = top.length === 1 ? `${top[0]} sang best` : top.length === this.players.length ? 'all in perfect step' : `${top.join(' and ')} sang best`;
+    return { ranks, line: `${this.found} chords found · ${who}` };
   }
 }
 
@@ -146,6 +171,7 @@ class ChordView implements View {
   private geo = { top: 0, bot: 0, x: 0, w: 0, h: 0 };
   private lastRound = -1;
   private lockShown = 0;
+  private credit: { at: number; anchor: number; closer: number; mult: number } | null = null;
 
   mount(canvas: HTMLCanvasElement, ctx: ViewCtx): void {
     this.ctx = ctx;
@@ -186,16 +212,18 @@ class ChordView implements View {
     const s = d as Snap;
     if (s.round !== this.lastRound && s.ph === 'hunt') {
       this.lastRound = s.round;
-      this.bannerText = `${NOTE[s.root]} ${s.name}`;
+      this.bannerText = s.last ? `Final chord! ${NOTE[s.root]} ${s.name}` : `${NOTE[s.root]} ${s.name}`;
       this.bannerAt = this.t;
     }
     this.s = s;
   }
 
   ev(d: unknown): void {
-    const e = d as { e: string; fast: number };
+    const e = d as { e: string; fast: number; anchor: number; closer: number; mult: number };
     if (e.e === 'found') {
-      this.bannerText = e.fast > 2 ? 'Perfect harmony!' : 'Chord found!';
+      const nm = (id: number) => (id === this.ctx.me ? 'You' : playerById(this.ctx, id).name);
+      this.bannerText = e.closer !== undefined && e.closer !== e.anchor ? `${nm(e.closer)} closed it!` : e.fast > 2 ? 'Perfect harmony!' : 'Chord found!';
+      this.credit = { at: this.t, anchor: e.anchor, closer: e.closer, mult: e.mult };
       this.bannerAt = this.t;
       this.ctx.fx.confetti(this.geo.w, 70, ['#FFD23F', '#3DDC97', '#4CC9F0', '#ffffff']);
       this.ctx.fx.flash('#FFD23F', 0.3);
@@ -270,7 +298,8 @@ class ChordView implements View {
       c.arc(x, 70, 7, 0, TAU);
       c.fill();
     });
-    text(c, `${s.covered} of ${s.pcs.length} notes held`, lx, 118, 12, '#fff');
+    text(c, `${s.covered} of ${s.pcs.length} notes held`, lx, 106, 12, '#fff');
+    text(c, s.need < s.n ? `${s.onN} on · need ${s.need} of ${s.n}` : `${s.onN} of ${s.n} players on`, lx, 124, 12, s.onN >= s.need ? '#3DDC97' : 'rgba(255,255,255,.6)');
     if (this.lockShown > 0.02) {
       c.save();
       c.strokeStyle = '#FFD23F';
@@ -301,9 +330,14 @@ class ChordView implements View {
     else glow(c, g.x, my, 46, me.color, 0.5);
     blob(c, g.x, my, 22, me.color, t, { seed: 1, mouth: s.on ? 'o' : 'smile', ly: 0, squash: Math.sin(t * freq(this.pitch) * 0.02) * 0.04 });
     text(c, s.on ? 'On the chord!' : 'Slide to find a chord note', w * 0.3, h - 140, 15, s.on ? '#3DDC97' : '#fff', { weight: 600, shadow: true });
-    text(c, 'Each note needs its own player', w * 0.3, h - 116, 12, 'rgba(255,255,255,.6)');
-    if (s.ph === 'hunt') timeBar(c, w, (s.ends - now) / ROUND_MS, '#FFD23F');
-    text(c, `Chord ${s.round + 1} of ${ROUNDS} · found ${s.found}`, 12, 20, 12, 'rgba(255,255,255,.6)', { align: 'left' });
+    text(c, 'Hold first = anchor +2 · complete it = closer +3', w * 0.3, h - 116, 11, 'rgba(255,255,255,.6)', { max: w * 0.56 });
+    // who earned the bonuses on the chord just found
+    if (this.credit && t - this.credit.at < 2.4) {
+      const cr = this.credit, nm = (id: number) => (id === ctx.me ? 'You' : playerById(ctx, id).name), a = clamp((2.4 - (t - cr.at)) / 0.4, 0, 1);
+      text(c, `Anchor: ${nm(cr.anchor)}${cr.closer !== cr.anchor ? `  ·  Closer: ${nm(cr.closer)}` : ''}${cr.mult > 1 ? '  ·  x2' : ''}`, w * 0.3, h - 168, 13, '#FFD23F', { weight: 700, shadow: true, alpha: a, max: w * 0.56 });
+    }
+    if (s.ph === 'hunt') timeBar(c, w, (s.ends - now) / s.dur, '#FFD23F');
+    text(c, s.last ? `Final chord · double points · found ${s.found}` : `Chord ${s.round + 1} · found ${s.found}`, 12, 20, 12, s.last ? '#FFD23F' : 'rgba(255,255,255,.6)', { align: 'left' });
     this.voice?.set(freq(this.pitch), s.ph === 'hunt' ? 0.12 : 0.05);
     scoreRow(c, ctx, s.scores, h - 34, w);
     vignette(c, w, h, 0.4);
@@ -317,8 +351,8 @@ export const chordHunt: GameDef = {
   min: 3,
   max: 8,
   kind: 'Co-op music',
-  blurb: 'Every phone plays one note. Slide together until the room sounds the chord.',
-  how: ['Turn your volume up: your phone plays one note', 'Slide up or down to change it, and listen to the room', 'Each chord note needs a different player, nobody off the chord'],
+  blurb: 'Every phone hums one note. Tune the room into the chord, and steal the credit.',
+  how: ['Volume up: your phone hums one note. Slide to change it', 'Every chord note needs its own player, by ear', 'Hold a note first (anchor) or complete the chord (closer) for bonus'],
   accent: '#FFD23F',
   host: () => new ChordHost(),
   view: () => new ChordView(),

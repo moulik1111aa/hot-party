@@ -11,6 +11,7 @@ import { whisperMap } from './whisper.ts';
 import { sparkChain } from './spark.ts';
 import { edgePinball } from './pinball.ts';
 import { mosaicRush } from './mosaic.ts';
+import { huddleHop } from './huddle.ts';
 
-export const GAME_LIST: GameDef[] = [pulseAuction, bloomClash, faultLine, runeDuel, beatThieves, chordHunt, lanternHunt, puppetSwap, whisperMap, sparkChain, edgePinball, mosaicRush];
+export const GAME_LIST: GameDef[] = [pulseAuction, bloomClash, faultLine, runeDuel, beatThieves, chordHunt, lanternHunt, puppetSwap, whisperMap, sparkChain, edgePinball, mosaicRush, huddleHop];
 export const GAMES: Record<string, GameDef> = Object.fromEntries(GAME_LIST.map((g) => [g.id, g]));

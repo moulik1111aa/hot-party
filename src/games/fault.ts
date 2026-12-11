@@ -1,11 +1,14 @@
 // Fault Line: a hex island. Each turn everyone secretly picks where to step and which tile to crack.
-// Everything happens at once. A cracked tile breaks the next time it is hit. Fall in, you're out.
+// Everything happens at once. A cracked tile breaks the next time it is hit. Fall in, you're out,
+// but you come back as a ghost who cracks any tile on the island each turn. The tide rises faster late on.
 
 import { TAU, bg, blob, clamp, easeOut, glow, hexPath, mix, rgba, shade, stars, text, vignette, type C2D } from '../render/draw.ts';
-import { rankByScore, rng, type GameDef, type HostApi, type HostGame, type View, type ViewCtx } from './api.ts';
+import { rankByScore, rng, tieLine, type GameDef, type HostApi, type HostGame, type View, type ViewCtx } from './api.ts';
 import { banner, playerById, pointer, timeBar } from './kit.ts';
 
-const PLAN_MS = 7000, SHOW_MS = 2600, MAX_TURNS = 14, CRACK_RANGE = 3;
+const PLAN_MS = 6500, SHOW_MS = 2400, MAX_TURNS = 12, CRACK_RANGE = 3;
+/** Does the sea wear the edge down at the end of this turn? Every third turn, then every other turn from turn 7. */
+export const tideTurn = (turn: number) => (turn < 6 ? turn % 3 === 2 : turn % 2 === 1);
 
 /** Hexes of an island of radius r, as axial coordinates. */
 export function island(r: number): [number, number][] {
@@ -15,7 +18,7 @@ export function island(r: number): [number, number][] {
 }
 export const hexDist = (a: [number, number], b: [number, number]) => (Math.abs(a[0] - b[0]) + Math.abs(a[0] + a[1] - b[0] - b[1]) + Math.abs(a[1] - b[1])) / 2;
 
-interface Snap { ph: 'plan' | 'show'; turn: number; ends: number; r: number; hp: number[]; pos: Record<number, number>; alive: number[]; plan: { mv: number; cr: number }; ready: number[] }
+interface Snap { ph: 'plan' | 'show'; turn: number; ends: number; r: number; hp: number[]; pos: Record<number, number>; alive: number[]; plan: { mv: number; cr: number }; ready: number[]; brk: Record<number, number> }
 
 class FaultHost implements HostGame {
   private api!: HostApi;
@@ -26,6 +29,7 @@ class FaultHost implements HostGame {
   private pos = new Map<number, number>();
   private alive = new Set<number>();
   private fellAt = new Map<number, number>();
+  private breaks = new Map<number, number>(); // tiles each player broke: the tiebreak
   private plans = new Map<number, { mv: number; cr: number }>();
   private ph: 'plan' | 'show' = 'plan';
   private turn = 0;
@@ -53,8 +57,14 @@ class FaultHost implements HostGame {
   }
 
   input(pid: number, d: unknown): void {
-    if (this.ph !== 'plan' || !this.alive.has(pid)) return;
+    if (this.ph !== 'plan' || !this.pos.has(pid)) return;
     const o = d as { mv?: number; cr?: number };
+    if (!this.alive.has(pid)) {
+      // ghosts crack any tile still standing
+      if (o.cr === -1) this.plans.set(pid, { mv: -1, cr: -1 });
+      else if (Number.isInteger(o.cr) && o.cr! >= 0 && o.cr! < this.hexes.length && this.hp[o.cr!] > 0) this.plans.set(pid, { mv: -1, cr: o.cr! });
+      return;
+    }
     const cur = this.pos.get(pid)!, plan = this.plans.get(pid) ?? { mv: cur, cr: -1 };
     if (Number.isInteger(o.mv) && o.mv! >= 0 && o.mv! < this.hexes.length && this.hp[o.mv!] > 0 && hexDist(this.hexes[o.mv!], this.hexes[cur]) <= 1) plan.mv = o.mv!;
     if (o.cr === -1) plan.cr = -1;
@@ -79,33 +89,55 @@ class FaultHost implements HostGame {
       if (!bounced) this.pos.set(p, to);
       moves.push([p, from, to, bounced ? 1 : 0]);
     }
-    const cracks: number[] = [];
-    for (const p of this.alive) {
-      const cr = this.plans.get(p)?.cr ?? -1;
-      if (cr >= 0) cracks.push(cr);
-    }
-    // the sea wears the edge down every third turn
-    if (this.turn % 3 === 2) {
-      let edge = 0;
-      for (let i = 0; i < this.hexes.length; i++) if (this.hp[i] > 0) edge = Math.max(edge, hexDist(this.hexes[i], [0, 0]));
-      for (let i = 0; i < this.hexes.length; i++) if (this.hp[i] > 0 && hexDist(this.hexes[i], [0, 0]) === edge) cracks.push(i);
-    }
-    const gone: number[] = [];
-    for (const i of cracks) {
-      if (this.hp[i] <= 0) continue;
-      this.hp[i]--;
-      if (this.hp[i] === 0) gone.push(i);
-    }
-    const fell: number[] = [];
-    for (const p of [...this.alive]) {
-      if (this.hp[this.pos.get(p)!] <= 0) {
-        this.alive.delete(p);
-        this.fellAt.set(p, this.turn);
-        fell.push(p);
+    const cracks: number[] = [], by: number[] = [];
+    for (const [p, plan] of this.plans) {
+      if (plan.cr >= 0) {
+        cracks.push(plan.cr);
+        by.push(p);
       }
     }
+    // the sea wears the edge down
+    if (tideTurn(this.turn)) {
+      let edge = 0;
+      for (let i = 0; i < this.hexes.length; i++) if (this.hp[i] > 0) edge = Math.max(edge, hexDist(this.hexes[i], [0, 0]));
+      // the sea never eats the heart of the island (the middle seven tiles); only players and ghosts break those
+      if (edge >= 2) for (let i = 0; i < this.hexes.length; i++) if (this.hp[i] > 0 && hexDist(this.hexes[i], [0, 0]) === edge) cracks.push(i);
+    }
+    const gone: number[] = [];
+    cracks.forEach((i, k) => {
+      if (this.hp[i] <= 0) return;
+      this.hp[i]--;
+      if (this.hp[i] > 0) return;
+      gone.push(i);
+      const p = by[k];
+      if (p !== undefined) this.breaks.set(p, (this.breaks.get(p) ?? 0) + 1);
+    });
+    let fell = [...this.alive].filter((p) => this.hp[this.pos.get(p)!] <= 0);
+    const ashore: number[] = [];
+    if (fell.length >= 2 && fell.length === this.alive.size) {
+      // sudden death: the last players never all drown together; the waves throw them onto the nearest free land
+      const taken = new Set<number>();
+      for (const p of fell) {
+        const from = this.hexes[this.pos.get(p)!];
+        let best = -1, bd = 1e9;
+        this.hexes.forEach((h, i) => {
+          const d = hexDist(h, from) + (taken.has(i) ? 100 : 0); // share a tile only when no other land is left
+          if (this.hp[i] > 0 && d < bd) [best, bd] = [i, d];
+        });
+        if (best < 0) continue;
+        taken.add(best);
+        this.pos.set(p, best);
+        ashore.push(p);
+      }
+      if (ashore.length < 2) ashore.length = 0;
+      else fell = fell.filter((p) => !ashore.includes(p));
+    }
+    for (const p of fell) {
+      this.alive.delete(p);
+      this.fellAt.set(p, this.turn);
+    }
     this.plans.clear();
-    this.api.emit({ e: 'turn', moves, cracks, gone, fell });
+    this.api.emit({ e: 'turn', moves, cracks, gone, fell, ashore });
   }
 
   tick(_dt: number, now: number): void {
@@ -126,15 +158,24 @@ class FaultHost implements HostGame {
 
   snapshot(pid: number): Snap {
     const cur = this.pos.get(pid) ?? -1;
-    return { ph: this.ph, turn: this.turn, ends: this.ends, r: this.r, hp: this.hp, pos: Object.fromEntries(this.pos), alive: [...this.alive], plan: this.plans.get(pid) ?? { mv: cur, cr: -1 }, ready: [...this.plans.keys()] };
+    return { ph: this.ph, turn: this.turn, ends: this.ends, r: this.r, hp: this.hp, pos: Object.fromEntries(this.pos), alive: [...this.alive], plan: this.plans.get(pid) ?? { mv: cur, cr: -1 }, ready: [...this.plans.keys()], brk: Object.fromEntries(this.breaks) };
   }
 
   done() {
     if (!this.finished) return null;
-    const score = new Map(this.players.map((p) => [p, this.alive.has(p) ? 1000 : this.fellAt.get(p) ?? 0]));
+    // survive longest; players who fell (or survived) together are split by tiles broken
+    const score = new Map(this.players.map((p) => [p, (this.alive.has(p) ? 1000 : (this.fellAt.get(p) ?? 0) * 50) + (this.breaks.get(p) ?? 0)]));
     const ranks = rankByScore(score);
-    const left = [...this.alive];
-    return { ranks, line: left.length === 1 ? `${this.api.name(left[0])} is the last one standing` : left.length ? `${left.length} survived the island` : 'The island took everyone' };
+    const left = [...this.alive], tied = tieLine(ranks, this.api.name), top = tied ?? `${this.api.name(ranks[0].id)} broke the most tiles`;
+    const lastFall = Math.max(...this.fellAt.values()), lasted = this.players.filter((p) => this.fellAt.get(p) === lastFall);
+    const line = left.length === 1
+      ? `${this.api.name(left[0])} is the last one standing`
+      : left.length
+        ? `${left.length} survived; ${top}`
+        : lasted.length === 1
+          ? `${this.api.name(lasted[0])} lasted longest`
+          : `The last ones fell together; ${top}`;
+    return { ranks, line };
   }
 }
 
@@ -180,8 +221,10 @@ class FaultView implements View {
 
   private tap(x: number, y: number): void {
     const s = this.s, g = this.geo;
-    if (!s || s.ph !== 'plan' || !s.alive.includes(this.ctx.me)) return;
-    if (y > g.h - 90) {
+    if (!s || s.ph !== 'plan' || s.pos[this.ctx.me] === undefined) return;
+    const ghost = !s.alive.includes(this.ctx.me);
+    if (ghost) this.mode = 'crack';
+    else if (y > g.h - 90) {
       this.mode = x < g.w / 2 ? 'move' : 'crack';
       this.ctx.sound.tap();
       return;
@@ -193,7 +236,7 @@ class FaultView implements View {
       if (d < bd) [best, bd] = [i, d];
     }
     if (best < 0 || bd > g.size * 1.1) return;
-    const cur = s.pos[this.ctx.me], dist = hexDist(this.hexes[best], this.hexes[cur]);
+    const cur = s.pos[this.ctx.me], dist = ghost ? 0 : hexDist(this.hexes[best], this.hexes[cur]);
     if (this.mode === 'move') {
       if (dist > 1) {
         this.ctx.sound.bad();
@@ -222,7 +265,7 @@ class FaultView implements View {
     if (s.ph === 'plan' && s.turn !== this.lastTurn) {
       this.lastTurn = s.turn;
       this.mode = 'move';
-      this.bannerText = s.turn % 3 === 2 ? 'The edge will crumble' : `Turn ${s.turn + 1}`;
+      this.bannerText = s.turn === MAX_TURNS - 1 ? 'Last turn!' : tideTurn(s.turn) ? 'The edge will crumble' : `Turn ${s.turn + 1}`;
       this.bannerAt = this.t;
     }
     // keep my own unsent choices while the host catches up
@@ -231,7 +274,7 @@ class FaultView implements View {
   }
 
   ev(d: unknown): void {
-    const e = d as { e: string; moves: [number, number, number, number][]; cracks: number[]; gone: number[]; fell: number[] };
+    const e = d as { e: string; moves: [number, number, number, number][]; cracks: number[]; gone: number[]; fell: number[]; ashore?: number[] };
     if (e.e !== 'turn') return;
     for (const i of e.cracks) this.crackAt.set(i, this.t);
     for (const i of e.gone) this.fallAt.set(i, this.t + 0.35);
@@ -250,12 +293,20 @@ class FaultView implements View {
     for (const p of e.fell) {
       this.plunge.set(p, this.t + 0.5);
       if (p === this.ctx.me) {
-        this.bannerText = 'You fell!';
+        this.bannerText = 'You fell! Now haunt them';
         this.bannerAt = this.t + 0.5;
         setTimeout(() => this.ctx.sound.lose(), 500);
       }
     }
     if (e.fell.length && !e.fell.includes(this.ctx.me)) setTimeout(() => this.ctx.sound.whoosh(), 500);
+    if (e.ashore?.length) {
+      this.bannerText = 'Washed ashore!';
+      this.bannerAt = this.t + 0.6;
+      setTimeout(() => {
+        this.ctx.sound.whoosh();
+        this.ctx.fx.flash('#bfefff', 0.3);
+      }, 600);
+    }
   }
 
   frame(c: C2D, w: number, h: number, t: number, dt: number): void {
@@ -319,7 +370,8 @@ class FaultView implements View {
       c.fillStyle = '#5c3a24';
       c.fill();
       // top
-      const inRange = s.ph === 'plan' && cur >= 0 && s.alive.includes(ctx.me) && (this.mode === 'move' ? hexDist(this.hexes[i], this.hexes[cur]) <= 1 : hexDist(this.hexes[i], this.hexes[cur]) <= CRACK_RANGE);
+      const ghost = !s.alive.includes(ctx.me);
+      const inRange = s.ph === 'plan' && cur >= 0 && (ghost ? i === s.plan.cr || Math.sin(t * 3 + i) > 0.6 : this.mode === 'move' ? hexDist(this.hexes[i], this.hexes[cur]) <= 1 : hexDist(this.hexes[i], this.hexes[cur]) <= CRACK_RANGE);
       const cracked = s.hp[i] === 1;
       const g = c.createLinearGradient(x, y - size, x, y + size);
       g.addColorStop(0, cracked ? '#b98a5e' : '#8fe08a');
@@ -344,8 +396,8 @@ class FaultView implements View {
       c.restore();
     }
     // my plan
-    if (s.ph === 'plan' && cur >= 0 && s.alive.includes(ctx.me)) {
-      if (s.plan.mv !== cur) {
+    if (s.ph === 'plan' && cur >= 0) {
+      if (s.alive.includes(ctx.me) && s.plan.mv !== cur) {
         const [ax, ay] = this.hexXY(cur), [bx, by] = this.hexXY(s.plan.mv);
         c.strokeStyle = '#fff';
         c.lineWidth = 4;
@@ -387,9 +439,18 @@ class FaultView implements View {
       const pl = this.plunge.get(p.id);
       if (pl !== undefined && !s.alive.includes(p.id)) {
         const kk = clamp((t - pl) / 1, 0, 1);
-        if (kk >= 1) continue;
-        y += kk * kk * 300;
-        alpha = 1 - kk;
+        if (kk < 1) {
+          y += kk * kk * 300;
+          alpha = 1 - kk;
+        } else {
+          // a ghost floating over the sea where they fell
+          const gy = sh[1] - size * 1.4 + Math.sin(t * 2 + p.id) * 6;
+          c.save();
+          c.globalAlpha = 0.35;
+          blob(c, sh[0], gy, size * 0.45, '#e8f4ff', t, { seed: p.id, shadow: false, mouth: 'o' });
+          c.restore();
+          continue;
+        }
       }
       const hop = Math.abs(sh[0] - tx2) + Math.abs(sh[1] - ty2) > 2 ? -Math.sin(Math.min(1, Math.hypot(sh[0] - tx2, sh[1] - ty2) / size) * Math.PI) * 14 : 0;
       if (p.id === ctx.me) glow(c, sh[0], y, size * 1.3, p.color, 0.5);
@@ -400,7 +461,7 @@ class FaultView implements View {
 
     // header
     const meAlive = s.alive.includes(ctx.me);
-    text(c, !meAlive ? 'You fell in. Watch the rest!' : s.ph === 'plan' ? (this.mode === 'move' ? 'Tap a tile next to you to step (or stay)' : 'Tap a tile to crack it') : 'Everything happens at once…', w / 2, 36, 15, '#fff', { weight: 600, shadow: true });
+    text(c, !meAlive ? (s.ph === 'plan' ? 'Ghost: tap ANY tile to crack it' : 'You haunt the island…') : s.ph === 'plan' ? (this.mode === 'move' ? 'Tap a tile next to you to step (or stay)' : 'Tap a tile to crack it') : 'Everything happens at once…', w / 2, 36, 15, '#fff', { weight: 600, shadow: true });
     if (s.ph === 'plan') timeBar(c, w, (s.ends - now) / PLAN_MS, '#8fe08a');
     // who is ready
     ctx.players.forEach((p, i) => {
@@ -438,8 +499,8 @@ export const faultLine: GameDef = {
   min: 2,
   max: 6,
   kind: 'Survival',
-  blurb: 'Secretly step and crack tiles on a shrinking island. Last one standing wins.',
-  how: ['Each turn, pick a tile to step to, then a tile to crack', 'Everyone moves and cracks at the same moment', 'A cracked tile breaks when hit again. Fall in and you are out'],
+  blurb: 'Secretly step and crack tiles on a shrinking island. Fallen players haunt as ghosts.',
+  how: ['Each turn, pick a tile to step to, then a tile to crack', 'All at once. A cracked tile breaks when hit again', 'Fall in? Your ghost cracks any tile. Last one standing wins'],
   accent: '#8fe08a',
   host: () => new FaultHost(),
   view: () => new FaultView(),

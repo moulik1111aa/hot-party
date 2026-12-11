@@ -1,11 +1,12 @@
 // Bloom Clash: a garden grid. Each wave everyone secretly plants up to three seeds; they all bloom at once
 // and spread to the empty tiles next to them. Clashes go sun > leaf > rain > sun. Most tiles wins.
+// Taking a rival's tile is a takeover: their linked patch of that type flips too. The leader plants one seed fewer.
 
 import { TAU, bg, blob, clamp, easeBack, glow, hash, mix, rgba, rr, shade, stars, text, vignette, type C2D } from '../render/draw.ts';
 import { rankByScore, type GameDef, type HostApi, type HostGame, type View, type ViewCtx, tieLine } from './api.ts';
 import { banner, playerById, pointer, scoreRow, timeBar } from './kit.ts';
 
-const WAVES = 6, PLANT_MS = 9000, BLOOM_MS = 3200, MAX_SEEDS = 3;
+const WAVES = 6, PLANT_MS = 9000, BLOOM_MS = 3200, MAX_SEEDS = 3, TAKEOVER_MAX = 6;
 export const SUN = 0, LEAF = 1, RAIN = 2;
 const TYPE_COL = ['#FFD23F', '#3DDC97', '#4CC9F0'];
 const TYPE_NAME = ['Sun', 'Leaf', 'Rain'];
@@ -25,7 +26,7 @@ export function settle(claims: Claim[]): Claim | null {
   return owners.length === 1 ? { pid: owners[0], type: win } : null;
 }
 
-interface Snap { ph: 'plant' | 'bloom'; wave: number; ends: number; n: number; own: number[]; kind: number[]; mine: [number, number][]; ready: number[]; scores: Record<number, number> }
+interface Snap { ph: 'plant' | 'bloom'; wave: number; ends: number; n: number; own: number[]; kind: number[]; mine: [number, number][]; ready: number[]; scores: Record<number, number>; cap: number; lead: number[] }
 
 class BloomHost implements HostGame {
   private api!: HostApi;
@@ -34,6 +35,7 @@ class BloomHost implements HostGame {
   private own: number[] = [];
   private kind: number[] = [];
   private picks = new Map<number, [number, number][]>();
+  private lead: number[] = []; // leaders this wave plant one seed fewer
   private ph: 'plant' | 'bloom' = 'plant';
   private wave = 0;
   private ends = 0;
@@ -53,12 +55,16 @@ class BloomHost implements HostGame {
     const sel = (d as { sel?: unknown })?.sel;
     if (!Array.isArray(sel)) return;
     const ok: [number, number][] = [];
-    for (const it of sel.slice(0, MAX_SEEDS)) {
+    for (const it of sel.slice(0, this.cap(pid))) {
       if (!Array.isArray(it)) continue;
       const [i, t] = it as [number, number];
       if (Number.isInteger(i) && i >= 0 && i < this.own.length && [SUN, LEAF, RAIN].includes(t) && !ok.some((o) => o[0] === i)) ok.push([i, t]);
     }
     this.picks.set(pid, ok);
+  }
+
+  private cap(pid: number): number {
+    return this.lead.includes(pid) ? MAX_SEEDS - 1 : MAX_SEEDS;
   }
 
   private neighbours(i: number): number[] {
@@ -75,7 +81,8 @@ class BloomHost implements HostGame {
     // 1. seeds land
     const byTile = new Map<number, Claim[]>();
     for (const [pid, sel] of this.picks) for (const [i, type] of sel) (byTile.get(i) ?? byTile.set(i, []).get(i)!).push({ pid, type });
-    const bloomed: number[] = [];
+    const bloomed: number[] = [], takes: [number, number, number][] = [], flips: [number, number, number][] = [];
+    const before = this.own.slice(), beforeKind = this.kind.slice();
     for (const [i, claims] of byTile) {
       const w = settle(claims);
       const cur = this.own[i];
@@ -83,10 +90,29 @@ class BloomHost implements HostGame {
         clash.push(i);
         continue;
       }
+      if (cur >= 0 && cur !== w.pid) takes.push([i, w.pid, w.type]);
       this.own[i] = w.pid;
       this.kind[i] = w.type;
       plant.push([i, w.pid, w.type]);
       bloomed.push(i);
+    }
+    // takeovers: the rival's linked patch of the beaten type (as it stood before the wave) flips to the taker
+    for (const [i, pid, type] of takes) {
+      const victim = before[i], vk = beforeKind[i], seen = new Set([i]), queue = [i];
+      let n = 0;
+      while (queue.length && n < TAKEOVER_MAX) {
+        const at = queue.shift()!;
+        for (const j of this.neighbours(at)) {
+          if (seen.has(j) || n >= TAKEOVER_MAX) continue;
+          seen.add(j);
+          if (before[j] !== victim || beforeKind[j] !== vk || this.own[j] !== victim) continue;
+          this.own[j] = pid;
+          this.kind[j] = type;
+          flips.push([j, pid, type]);
+          queue.push(j);
+          n++;
+        }
+      }
     }
     // 2. each new bloom spreads into the empty tiles beside it
     const claimsOn = new Map<number, Claim[]>();
@@ -102,7 +128,7 @@ class BloomHost implements HostGame {
       spread.push([j, w.pid, w.type]);
     }
     this.picks.clear();
-    this.api.emit({ e: 'bloom', plant, spread, clash });
+    this.api.emit({ e: 'bloom', plant, spread, clash, flips, takes: takes.length });
   }
 
   tick(_dt: number, now: number): void {
@@ -117,8 +143,15 @@ class BloomHost implements HostGame {
       else {
         this.ph = 'plant';
         this.ends = now + PLANT_MS;
+        this.setLead();
       }
     }
+  }
+
+  private setLead(): void {
+    const sc = this.scores(), top = Math.max(...sc.values());
+    const lead = [...sc].filter(([, v]) => v === top).map(([p]) => p);
+    this.lead = top > 0 && lead.length < this.players.length ? lead : [];
   }
 
   private scores(): Map<number, number> {
@@ -128,7 +161,7 @@ class BloomHost implements HostGame {
   }
 
   snapshot(pid: number): Snap {
-    return { ph: this.ph, wave: this.wave, ends: this.ends, n: this.n, own: this.own, kind: this.kind, mine: this.picks.get(pid) ?? [], ready: [...this.picks.keys()], scores: Object.fromEntries(this.scores()) };
+    return { ph: this.ph, wave: this.wave, ends: this.ends, n: this.n, own: this.own, kind: this.kind, mine: this.picks.get(pid) ?? [], ready: [...this.picks.keys()], scores: Object.fromEntries(this.scores()), cap: this.cap(pid), lead: this.lead };
   }
 
   done() {
@@ -253,7 +286,7 @@ class BloomView implements View {
       this.ctx.sound.bad();
       return;
     } else {
-      if (this.sel.length >= MAX_SEEDS) this.sel.shift();
+      if (this.sel.length >= s.cap) this.sel.shift();
       this.sel.push([i, this.type]);
     }
     this.ctx.sound.pop(1 + this.sel.length * 0.15);
@@ -277,7 +310,7 @@ class BloomView implements View {
   }
 
   ev(d: unknown): void {
-    const e = d as { e: string; plant: [number, number, number][]; spread: [number, number, number][]; clash: number[] };
+    const e = d as { e: string; plant: [number, number, number][]; spread: [number, number, number][]; clash: number[]; flips?: [number, number, number][]; takes?: number };
     if (e.e !== 'bloom' || !this.s) return;
     const g = this.geo, n = this.s.n;
     const pos = (i: number) => [g.x0 + ((i % n) + 0.5) * g.cell, g.y0 + (((i / n) | 0) + 0.5) * g.cell];
@@ -295,8 +328,16 @@ class BloomView implements View {
     }
     this.ctx.sound.whoosh();
     setTimeout(() => this.ctx.sound.pop(1.3), 700);
-    this.ctx.fx.shake(3);
-    this.bannerText = 'Bloom!';
+    const flips = e.flips ?? [];
+    flips.forEach(([i, , type], k) => {
+      this.grow.set(i, this.t + 0.45 + k * 0.06);
+      const [x, y] = pos(i);
+      setTimeout(() => this.ctx.fx.burst(x, y, TYPE_COL[type], 14, 200), 450 + k * 60);
+    });
+    this.ctx.fx.shake(flips.length ? 7 : 3);
+    const mine = flips.filter(([, pid]) => pid === this.ctx.me).length;
+    this.bannerText = flips.length ? (mine ? `Takeover! +${mine}` : `Takeover x${flips.length}!`) : e.takes ? 'Stolen!' : 'Bloom!';
+    if (flips.length) setTimeout(() => this.ctx.sound.coin(), 500);
     this.bannerAt = this.t;
     this.sel = [];
   }
@@ -312,7 +353,8 @@ class BloomView implements View {
     this.geo = { x0, y0, cell, w, h };
     const now = ctx.clock();
 
-    text(c, s.ph === 'plant' ? `Wave ${s.wave + 1} of ${WAVES}: plant up to ${MAX_SEEDS} seeds` : 'Blooming…', w / 2, 38, 16, '#fff', { weight: 600, shadow: true });
+    const leading = s.lead.includes(ctx.me);
+    text(c, s.ph === 'plant' ? (leading ? `Wave ${s.wave + 1}/${WAVES}: you lead, only ${s.cap} seeds` : `Wave ${s.wave + 1} of ${WAVES}: plant up to ${s.cap} seeds`) : 'Blooming…', w / 2, 38, 16, leading && s.ph === 'plant' ? '#FFD23F' : '#fff', { weight: 600, shadow: true });
     if (s.ph === 'plant') timeBar(c, w, (s.ends - now) / PLANT_MS, me.color);
 
     // soil
@@ -421,12 +463,25 @@ class BloomView implements View {
       flower(c, bx, by, r, k, 1, t);
       text(c, TYPE_NAME[k], bx, by + 40, 13, on ? '#fff' : 'rgba(255,255,255,.6)', { weight: 600 });
     }
-    text(c, 'Sun beats Leaf · Leaf beats Rain · Rain beats Sun', w / 2, h - 56, 12, 'rgba(255,255,255,.6)');
+    text(c, 'Sun > Leaf > Rain > Sun · beat a rival tile to flip its patch', w / 2, h - 56, 12, 'rgba(255,255,255,.6)');
 
     // who has planted
     const ps = ctx.players;
     ps.forEach((p, i) => {
       const x = w / 2 + (i - (ps.length - 1) / 2) * 30, ready = s.ph === 'plant' && s.ready.includes(p.id);
+      if (s.lead.includes(p.id)) {
+        glow(c, x, 64, 22, '#FFD23F', 0.7);
+        c.fillStyle = '#FFD23F';
+        c.beginPath();
+        c.moveTo(x - 6, 52);
+        c.lineTo(x - 6, 47);
+        c.lineTo(x - 3, 50);
+        c.lineTo(x, 45);
+        c.lineTo(x + 3, 50);
+        c.lineTo(x + 6, 47);
+        c.lineTo(x + 6, 52);
+        c.fill();
+      }
       blob(c, x, 64 + (ready ? -2 : 0), 9, p.color, t, { seed: i, eyes: true, shadow: false, alpha: ready ? 1 : 0.4 });
     });
     scoreRow(c, ctx, s.scores, h - 34, w);
@@ -442,8 +497,8 @@ export const bloomClash: GameDef = {
   min: 2,
   max: 6,
   kind: 'Strategy',
-  blurb: 'Plant secret seeds. Everything blooms at once. Sun beats Leaf beats Rain beats Sun.',
-  how: ['Pick a seed type and tap up to 3 tiles', 'All seeds bloom together and spread next door', 'Sun beats Leaf, Leaf beats Rain, Rain beats Sun'],
+  blurb: 'Plant secret seeds, bloom all at once, and flip rival patches. Most tiles wins.',
+  how: ['Pick a seed type, tap up to 3 tiles. The leader gets 2', 'All bloom at once and spread. Sun > Leaf > Rain > Sun', 'Beat a rival tile and its whole patch of that type flips'],
   accent: '#3DDC97',
   host: () => new BloomHost(),
   view: () => new BloomView(),

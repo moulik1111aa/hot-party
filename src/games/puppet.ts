@@ -1,6 +1,8 @@
 // Puppet Swap: a hurdle race where nobody runs their own runner. You secretly steer someone else's,
 // with a secret order to help them win or make them lose, and someone you don't know steers yours.
-// After each race, guess who was steering you. Watch the thumbs around the room!
+// After each race, guess who was steering you, and whether they were helping or sinking you.
+// Scoring rewards both sides: catch your steerer (+3, +1 more for their order), or stay hidden (+2).
+// The last race counts double, so nobody is out of it.
 
 import { TAU, bg, blob, clamp, dizzy, glow, mix, rgba, rr, text, vignette, type C2D } from '../render/draw.ts';
 import { rng, type GameDef, type HostApi, type HostGame, type Rank, type View, type ViewCtx, tieLine } from './api.ts';
@@ -18,7 +20,7 @@ export function hurdles(seed: number, round: number): number[] {
 
 interface Run { id: number; x: number; air: number; trip: number; run: number; fin: number; st: number }
 type Phase = 'race' | 'guess' | 'reveal';
-interface Snap { ph: Phase; round: number; ends: number; go: number; rs: Run[]; pup: number; order: 'help' | 'sink'; guessed: number; reveal?: { from: number; to: number; order: string; ok: boolean }[]; myGuess?: number; truth?: number; scores: Record<number, number> }
+interface Snap { ph: Phase; round: number; rounds: number; ends: number; go: number; rs: Run[]; pup: number; order: 'help' | 'sink'; guessed: number; reveal?: { from: number; to: number; order: string; ok: boolean; caught: boolean }[]; myGuess?: number; myOrder?: 'help' | 'sink'; truth?: number; gain?: number; scores: Record<number, number> }
 
 class PuppetHost implements HostGame {
   private api!: HostApi;
@@ -35,6 +37,9 @@ class PuppetHost implements HostGame {
   private hs: number[] = [];
   private passed = new Map<number, number>();
   private guesses = new Map<number, number>();
+  private gorders = new Map<number, 'help' | 'sink'>();
+  private gain = new Map<number, number>();
+  private tie = new Map<number, number>(); // tiebreak: catches, then orders carried out
   private scores = new Map<number, number>();
   private finishOrder: number[] = [];
   private reveal: Snap['reveal'] = [];
@@ -66,6 +71,7 @@ class PuppetHost implements HostGame {
     this.hs = hurdles(this.seed, this.round);
     this.passed.clear();
     this.guesses.clear();
+    this.gorders.clear();
     this.finishOrder = [];
     this.ph = 'race';
     this.go = now + 2500;
@@ -73,7 +79,7 @@ class PuppetHost implements HostGame {
   }
 
   input(pid: number, d: unknown): void {
-    const m = d as { jump?: boolean; run?: boolean; guess?: number };
+    const m = d as { jump?: boolean; run?: boolean; guess?: number; gorder?: string };
     if (!m) return;
     const now = this.api.now();
     if (this.ph === 'race') {
@@ -85,8 +91,9 @@ class PuppetHost implements HostGame {
         this.api.to(pid, { e: 'hop' });
       }
       if (typeof m.run === 'boolean') r.sprint = m.run;
-    } else if (this.ph === 'guess' && typeof m.guess === 'number' && m.guess !== pid && this.players.includes(m.guess)) {
-      this.guesses.set(pid, m.guess);
+    } else if (this.ph === 'guess') {
+      if (m.gorder === 'help' || m.gorder === 'sink') this.gorders.set(pid, m.gorder);
+      if (typeof m.guess === 'number' && m.guess !== pid && this.players.includes(m.guess) && !this.guesses.has(pid)) this.guesses.set(pid, m.guess);
     }
   }
 
@@ -137,17 +144,26 @@ class PuppetHost implements HostGame {
 
   private score(now: number): void {
     const n = this.players.length, place = new Map(this.finishOrder.map((id, i) => [id, i]));
-    const add = (p: number, v: number) => this.scores.set(p, (this.scores.get(p) ?? 0) + v);
+    // the last race counts double
+    const mul = this.round === ROUNDS - 1 ? 2 : 1;
+    this.gain.clear();
+    const add = (p: number, v: number) => {
+      this.scores.set(p, (this.scores.get(p) ?? 0) + v * mul);
+      this.gain.set(p, (this.gain.get(p) ?? 0) + v * mul);
+    };
     this.reveal = [];
-    for (const p of this.players) add(p, Math.max(0, 4 - place.get(p)!)); // your own runner's place
+    for (const p of this.players) add(p, Math.max(0, 3 - place.get(p)!)); // your own runner's place: 3, 2, 1
     for (const [from, to] of this.steers) {
       const order = this.orders.get(from)!, top = place.get(to)! < n / 2;
       const ok = order === 'help' ? top : !top;
-      if (ok) add(from, 3);
-      const guessedRight = this.guesses.get(to) === from;
-      if (guessedRight) add(to, 3);
-      else add(from, 1); // stayed hidden
-      this.reveal.push({ from, to, order, ok });
+      if (ok) add(from, 3); // carried out the secret order
+      const caught = this.guesses.get(to) === from;
+      if (caught) add(to, 3);
+      else add(from, 2); // acted natural and stayed hidden
+      this.tie.set(to, (this.tie.get(to) ?? 0) + (caught ? 10 : 0));
+      this.tie.set(from, (this.tie.get(from) ?? 0) + (ok ? 1 : 0));
+      if (this.gorders.get(to) === order) add(to, 1); // read the order right
+      this.reveal.push({ from, to, order, ok, caught });
     }
     this.ph = 'reveal';
     this.ends = now + REVEAL_MS;
@@ -163,8 +179,9 @@ class PuppetHost implements HostGame {
     let truth: number | undefined;
     for (const [from, to] of this.steers) if (to === pid) truth = from;
     return {
-      ph: this.ph, round: this.round, ends: this.ends, go: this.go, rs, pup: this.steers.get(pid)!, order: this.orders.get(pid)!, guessed: this.guesses.size,
-      reveal: this.ph === 'reveal' ? this.reveal : undefined, myGuess: this.guesses.get(pid), truth: this.ph === 'reveal' ? truth : undefined,
+      ph: this.ph, round: this.round, rounds: ROUNDS, ends: this.ends, go: this.go, rs, pup: this.steers.get(pid)!, order: this.orders.get(pid)!, guessed: this.guesses.size,
+      reveal: this.ph === 'reveal' ? this.reveal : undefined, myGuess: this.guesses.get(pid), myOrder: this.gorders.get(pid), truth: this.ph === 'reveal' ? truth : undefined,
+      gain: this.ph === 'reveal' ? this.gain.get(pid) ?? 0 : undefined,
       scores: Object.fromEntries(this.scores),
     };
   }
@@ -172,7 +189,9 @@ class PuppetHost implements HostGame {
   done() {
     if (!this.finished) return null;
     const pts = [10, 7, 5, 3, 2, 1];
-    const sorted = [...this.scores.entries()].sort((a, b) => b[1] - a[1]);
+    // equal scores are split by catches made, then secret orders carried out
+    const key = (id: number) => (this.scores.get(id) ?? 0) * 1000 + (this.tie.get(id) ?? 0);
+    const sorted = [...this.scores.entries()].map(([id]) => [id, key(id)] as [number, number]).sort((a, b) => b[1] - a[1]);
     const ranks: Rank[] = [];
     let place = 0, last = NaN;
     sorted.forEach(([id, s], i) => {
@@ -208,7 +227,11 @@ class PuppetView implements View {
   }
   private guessCells(): { id: number; x: number; y: number; w: number; h: number }[] {
     const others = this.ctx.players.filter((p) => p.id !== this.ctx.me), cols = 2, cw = (this.w - 60) / cols, ch = 56;
-    return others.map((p, i) => ({ id: p.id, x: 20 + (i % cols) * (cw + 20), y: 250 + Math.floor(i / cols) * (ch + 14), w: cw, h: ch }));
+    return others.map((p, i) => ({ id: p.id, x: 20 + (i % cols) * (cw + 20), y: 274 + Math.floor(i / cols) * (ch + 14), w: cw, h: ch }));
+  }
+  private orderCells(): { o: 'help' | 'sink'; x: number; y: number; w: number; h: number }[] {
+    const cw = (this.w - 60) / 2;
+    return [{ o: 'help', x: 20, y: 208, w: cw, h: 44 }, { o: 'sink', x: 40 + cw, y: 208, w: cw, h: 44 }];
   }
 
   mount(canvas: HTMLCanvasElement, ctx: ViewCtx): void {
@@ -228,7 +251,14 @@ class PuppetView implements View {
             this.runPtr = id;
             ctx.send({ run: true });
           }
-        } else if (s.ph === 'guess' && s.myGuess === undefined) {
+        } else if (s.ph === 'guess') {
+          const oc = this.orderCells().find((g) => x >= g.x && x <= g.x + g.w && y >= g.y && y <= g.y + g.h);
+          if (oc) {
+            ctx.send({ gorder: oc.o });
+            ctx.sound.tap();
+            return;
+          }
+          if (s.myGuess !== undefined) return;
           const cell = this.guessCells().find((g) => x >= g.x && x <= g.x + g.w && y >= g.y && y <= g.y + g.h);
           if (cell) {
             ctx.send({ guess: cell.id });
@@ -255,7 +285,7 @@ class PuppetView implements View {
     if (s.ph !== this.lastPh) {
       this.lastPh = s.ph;
       if (s.ph === 'race') {
-        this.bannerText = s.order === 'help' ? `Help ${playerById(this.ctx, s.pup).name} win` : `Make ${playerById(this.ctx, s.pup).name} lose`;
+        this.bannerText = (s.round === s.rounds - 1 ? 'Final race ×2: ' : '') + (s.order === 'help' ? `Help ${playerById(this.ctx, s.pup).name} win` : `Make ${playerById(this.ctx, s.pup).name} lose`);
         this.bannerAt = this.t;
         this.interp.clear();
         this.interp.push(s, at);
@@ -427,6 +457,7 @@ class PuppetView implements View {
     blob(c, 46, 68, 20, pl.color, t, { seed: 3, mouth: 'smile' });
     text(c, `You steer ${pl.name}`, 76, 54, 18, '#fff', { align: 'left', weight: 700 });
     text(c, s.order === 'help' ? 'Secret order: help them win' : 'Secret order: make them lose', 76, 80, 13, s.order === 'help' ? '#3DDC97' : '#FF8FA3', { align: 'left', weight: 600 });
+    if (s.round === s.rounds - 1) text(c, 'Final race ×2', w - 26, 54, 11, '#FFD23F', { align: 'right', weight: 700 });
     text(c, 'Act natural', w - 26, 80, 11, 'rgba(255,255,255,.5)', { align: 'right' });
     if (now < s.go) {
       const n = Math.ceil((s.go - now) / 1000);
@@ -460,8 +491,13 @@ class PuppetView implements View {
     const { ctx } = this, s = this.s!;
     timeBar(c, w, (s.ends - now) / GUESS_MS, '#F15BB5');
     text(c, 'Who was steering you?', w / 2, 120, 26, '#fff', { weight: 700, shadow: true });
-    text(c, 'Think about whose thumbs moved when yours tripped', w / 2, 156, 13, 'rgba(255,255,255,.75)');
-    text(c, 'Right guess: +3 for you. Wrong: +1 for them', w / 2, 180, 12, 'rgba(255,255,255,.55)');
+    text(c, 'Whose thumbs moved when yours tripped?', w / 2, 154, 13, 'rgba(255,255,255,.75)');
+    text(c, 'Catch them: +3. Right order too: +1. Miss: +2 for them', w / 2, 178, 12, 'rgba(255,255,255,.55)', { max: w - 20 });
+    for (const o of this.orderCells()) {
+      const on = s.myOrder === o.o, col = o.o === 'help' ? '#3DDC97' : '#FF8FA3';
+      panel2(c, o.x, o.y, o.w, o.h, on ? col : undefined);
+      text(c, o.o === 'help' ? 'They helped me' : 'They sank me', o.x + o.w / 2, o.y + o.h / 2, 14, on ? col : 'rgba(255,255,255,.8)', { weight: on ? 700 : 500 });
+    }
     for (const g of this.guessCells()) {
       const pl = playerById(ctx, g.id), chosen = s.myGuess === g.id;
       panel2(c, g.x, g.y, g.w, g.h, chosen ? pl.color : undefined);
@@ -475,10 +511,11 @@ class PuppetView implements View {
     const { ctx } = this, s = this.s!, rv = s.reveal ?? [];
     text(c, 'The strings', w / 2, 70, 28, '#fff', { weight: 700, shadow: true });
     const right = s.myGuess !== undefined && s.myGuess === s.truth;
-    if (s.truth !== undefined) text(c, right ? `You caught ${playerById(ctx, s.truth).name}!` : `It was ${playerById(ctx, s.truth).name}`, w / 2, 108, 18, right ? '#3DDC97' : '#FFD23F', { weight: 700 });
+    if (s.truth !== undefined) text(c, right ? `You caught ${playerById(ctx, s.truth).name}!` : `It was ${playerById(ctx, s.truth).name}`, w / 2, 106, 18, right ? '#3DDC97' : '#FFD23F', { weight: 700 });
+    if (s.gain !== undefined) text(c, `+${s.gain} for you this race${s.round === s.rounds - 1 ? ' (×2)' : ''}`, w / 2, 130, 13, 'rgba(255,255,255,.75)', { weight: 600 });
     const k = clamp((t - this.bannerAt) / 2.5, 0, 1);
     rv.forEach((r, i) => {
-      const y = 160 + i * 52, a = clamp(k * rv.length - i, 0, 1);
+      const y = 176 + i * 52, a = clamp(k * rv.length - i, 0, 1);
       if (a <= 0) return;
       const fp = playerById(ctx, r.from), tp = playerById(ctx, r.to);
       c.save();
@@ -496,7 +533,8 @@ class PuppetView implements View {
       c.setLineDash([]);
       blob(c, w * 0.5, y, 13, tp.color, t, { seed: r.to });
       text(c, tp.name, w * 0.5 + 20, y, 14, '#fff', { align: 'left', weight: 600, max: w * 0.18 });
-      text(c, r.order === 'help' ? (r.ok ? 'helped them' : 'help failed') : r.ok ? 'sank them' : 'sink failed', w - 26, y, 11, r.ok ? '#3DDC97' : '#FF8FA3', { align: 'right', weight: 700 });
+      text(c, r.order === 'help' ? (r.ok ? 'helped them' : 'help failed') : r.ok ? 'sank them' : 'sink failed', w - 26, y - 7, 11, r.ok ? '#3DDC97' : '#FF8FA3', { align: 'right', weight: 700 });
+      text(c, r.caught ? 'caught!' : 'stayed hidden', w - 26, y + 8, 10, r.caught ? '#FFD23F' : 'rgba(255,255,255,.6)', { align: 'right', weight: r.caught ? 700 : 500 });
       c.restore();
     });
     const scores = Object.entries(s.scores).sort((a, b) => b[1] - a[1]);
@@ -521,7 +559,7 @@ export const puppetSwap: GameDef = {
   max: 8,
   kind: 'Race and bluff',
   blurb: 'You steer someone else\'s runner in secret. Someone else steers yours.',
-  how: ['Your screen says whose runner you steer, and your secret order', 'Tap JUMP for hurdles, hold SPRINT to speed up. Act natural!', 'After the race, guess who was steering you'],
+  how: ['You secretly steer someone\'s runner: help them win or make them lose', 'Tap JUMP for hurdles, hold SPRINT. Act natural!', 'Then guess who steered you and why. Last race ×2'],
   accent: '#2FBF71',
   host: () => new PuppetHost(),
   view: () => new PuppetView(),

@@ -7,15 +7,15 @@ import { type GameDef, type HostApi, type HostGame, type Rank, type View, type V
 import { DELAY, Interp, banner, lerpById, playerById, pointer, timeBar } from './kit.ts';
 
 export const H = 2, BALL = 0.045;
-const LIVES = 5, ROUND_MS = 100000, G = 1.7, MAXV = 3.6, FLEN = 0.24, FTHICK = 0.032, FSPEED = 20;
+const LIVES = 5, ROUND_MS = 90000, SUDDEN_MS = 20000, MULTI_EVERY = 18000, G = 1.7, MAXV = 3.6, FLEN = 0.24, FTHICK = 0.032, FSPEED = 20;
 const DOWN = 0.5, UP = -0.42;
 export const PIV_Y = 1.72;
 export const BUMPERS = [[0.28, 0.55, 0.08], [0.72, 0.55, 0.08], [0.5, 0.98, 0.085]] as const;
 const GUIDE_Y = 1.36;
 
-interface Ball { id: number; x: number; y: number; vx: number; vy: number }
+interface Ball { id: number; x: number; y: number; vx: number; vy: number; by: number }
 interface Flip { a: number; w: number; up: boolean }
-interface Snap { ends: number; balls: { id: number; x: number; y: number }[]; fl: number[]; lives: number[]; hit: number[]; over: number }
+interface Snap { ends: number; balls: { id: number; x: number; y: number }[]; fl: number[]; lives: number[]; hit: number[]; over: number; ko: number[]; sd: number; nb: number }
 
 /** Closest point on segment ab to p, with the parameter along it. */
 function closest(px: number, py: number, ax: number, ay: number, bx: number, by: number) {
@@ -58,6 +58,11 @@ class PinballHost implements HostGame {
   private overAt = 0;
   private finished = false;
   private outOrder: number[] = [];
+  private start = 0;
+  private target = 1;
+  private kos: number[] = [];
+  private sudden = false;
+  private overtime = false;
 
   init(players: number[], _seed: number, api: HostApi): void {
     this.api = api;
@@ -67,8 +72,10 @@ class PinballHost implements HostGame {
     this.lives = players.map(() => LIVES);
     this.hitAt = this.n === 0 ? [] : Array(this.n * BUMPERS.length).fill(0);
     const now = api.now();
-    const nBalls = this.n <= 2 ? 1 : 2;
-    for (let i = 0; i < nBalls; i++) this.respawn.push(now + 1500 + i * 2500);
+    this.kos = players.map(() => 0);
+    this.start = now;
+    this.target = this.n <= 2 ? 1 : 2;
+    for (let i = 0; i < this.target; i++) this.respawn.push(now + 1500 + i * 2500);
     this.ends = now + ROUND_MS;
   }
 
@@ -81,10 +88,10 @@ class PinballHost implements HostGame {
 
   private spawn(): void {
     // drop from the top of the phone with the most lives left, so it goes to whoever is doing best
-    const alive = this.lives.map((l, i) => [l, i]).filter(([l]) => l > 0).sort((a, b) => b[0] - a[0]);
-    const i = alive.length ? alive[0][1] : 0;
+    const alive = this.lives.map((l, i) => [l, i]).filter(([l]) => l > 0), top = Math.max(0, ...alive.map(([l]) => l));
+    const best = alive.filter(([l]) => l === top), i = best.length ? best[Math.floor(Math.random() * best.length)][1] : 0;
     const dir = Math.random() < 0.5 ? -1 : 1;
-    this.balls.push({ id: ++this.bid, x: i + 0.5, y: 0.12, vx: dir * (0.5 + Math.random() * 0.6), vy: 0.2 });
+    this.balls.push({ id: ++this.bid, x: i + 0.5, y: 0.12, vx: dir * (0.5 + Math.random() * 0.6), vy: 0.2, by: -1 });
     this.api.emit({ e: 'spawn', i });
   }
 
@@ -94,12 +101,30 @@ class PinballHost implements HostGame {
       if (now >= this.overAt) this.finished = true;
       return;
     }
-    const alive = this.lives.filter((l) => l > 0).length;
-    if (alive <= 1 || now >= this.ends) {
+    const alive = this.lives.filter((l) => l > 0).length, top = Math.max(...this.lives), leaders = this.lives.filter((l) => l === top).length;
+    if (now >= this.ends && alive > 1 && leaders > 1 && !this.overtime) {
+      // tied at the bell: overtime until one of the leaders drains
+      this.overtime = true;
+      this.ends = now + 25000;
+      this.api.emit({ e: 'overtime' });
+    }
+    if (alive <= 1 || now >= this.ends || (this.overtime && leaders === 1)) {
       this.overAt = now + 2200;
       this.api.emit({ e: 'over' });
       return;
     }
+    // escalation: another ball joins every MULTI_EVERY, the table speeds up, and the last stretch is sudden death
+    const el = now - this.start, want = Math.min(this.n <= 2 ? 2 : this.n + 1, (this.n <= 2 ? 1 : 2) + Math.floor(el / (this.n <= 2 ? 40000 : MULTI_EVERY)));
+    if (want > this.target) {
+      this.target = want;
+      this.respawn.push(now + 400);
+      this.api.emit({ e: 'multi', nb: want });
+    }
+    if (!this.sudden && now >= this.ends - SUDDEN_MS) {
+      this.sudden = true;
+      this.api.emit({ e: 'sudden' });
+    }
+    const speed = 1 + 0.45 * clamp(el / ROUND_MS, 0, 1), g = G * speed, maxv = MAXV * (1 + 0.25 * clamp(el / ROUND_MS, 0, 1));
     this.respawn = this.respawn.filter((t) => {
       if (now < t) return true;
       this.spawn();
@@ -116,11 +141,11 @@ class PinballHost implements HostGame {
     for (let s = 0; s < steps; s++) {
       for (let bi = this.balls.length - 1; bi >= 0; bi--) {
         const b = this.balls[bi];
-        b.vy += G * h;
+        b.vy += g * h;
         const sp = Math.hypot(b.vx, b.vy);
-        if (sp > MAXV) {
-          b.vx *= MAXV / sp;
-          b.vy *= MAXV / sp;
+        if (sp > maxv) {
+          b.vx *= maxv / sp;
+          b.vy *= maxv / sp;
         }
         b.x += b.vx * h;
         b.y += b.vy * h;
@@ -164,19 +189,26 @@ class PinballHost implements HostGame {
             for (const side of [0, 1] as const) {
               const f = this.flips[j][side], [ax, ay, ex, ey] = flipperEnds(j, side, f.a), w = side ? -f.w : f.w;
               const hit = hitSeg(b, ax, ay, ex, ey, FTHICK, 0.35, (x, y) => [-(y - ay) * w, (x - ax) * w]);
+              if (hit) b.by = j;
               if (hit && Math.abs(f.w) > 4) this.api.emit({ e: 'flip', i: j });
             }
         }
         // drained
         if (b.y > H + 0.08) {
           this.balls.splice(bi, 1);
-          const k = clamp(Math.floor(b.x), 0, this.n - 1);
+          const k = clamp(Math.floor(b.x), 0, this.n - 1), cost = this.sudden ? 2 : 1;
+          let by = -1;
           if (this.lives[k] > 0) {
-            this.lives[k]--;
+            this.lives[k] = Math.max(0, this.lives[k] - cost);
             if (this.lives[k] === 0) this.outOrder.push(k);
+            // whoever flipped it last (if not the victim) gets the knock
+            if (b.by >= 0 && b.by !== k) {
+              by = b.by;
+              this.kos[by]++;
+            }
           }
-          this.api.emit({ e: 'drain', i: k, lives: this.lives[k], x: b.x - k });
-          this.respawn.push(now + 1200);
+          this.api.emit({ e: 'drain', i: k, lives: this.lives[k], x: b.x - k, by, cost });
+          if (this.balls.length + this.respawn.length < this.target) this.respawn.push(now + 1200);
         }
       }
     }
@@ -191,25 +223,33 @@ class PinballHost implements HostGame {
       lives: this.lives,
       hit: this.hitAt.map((t) => (now - t < 200 ? 1 : 0)),
       over: this.overAt ? 1 : 0,
+      ko: this.kos,
+      sd: this.overtime ? 2 : this.sudden ? 1 : 0,
+      nb: this.target,
     };
   }
 
   done() {
     if (!this.finished) return null;
     // most lives first; among the knocked out, the later one ranks higher
-    const order = this.players.map((id, i) => ({ id, i, l: this.lives[i], out: this.outOrder.indexOf(i) }));
-    order.sort((a, b) => b.l - a.l || b.out - a.out);
+    // most lives first; among the knocked out, the later one ranks higher; then most knocks dealt
+    const order = this.players.map((id, i) => ({ id, i, l: this.lives[i], out: this.outOrder.indexOf(i), ko: this.kos[i] }));
+    order.sort((a, b) => b.l - a.l || b.out - a.out || b.ko - a.ko);
     const pts = [10, 6, 3, 1], ranks: Rank[] = [];
     let place = 0, prev = '';
     order.forEach((o, k) => {
-      const key = `${o.l}:${o.l > 0 ? 0 : o.out}`;
+      const key = `${o.l}:${o.l > 0 ? 0 : o.out}:${o.ko}`;
       if (key !== prev) place = k + 1;
       prev = key;
       ranks.push({ id: o.id, place, points: pts[place - 1] ?? 1 });
     });
-    return { ranks, line: `${this.api.name(order[0].id)} kept the table, with ${order[0].l} lives left` };
+    const alive = order.filter((o) => o.l > 0).length, top = order[0], ko = top.ko ? `, ${top.ko} knock${top.ko > 1 ? 's' : ''} dealt` : '';
+    if (ranks.filter((r) => r.place === 1).length > 1) return { ranks, line: `A dead heat on ${top.l} ${top.l === 1 ? 'life' : 'lives'}` };
+    return { ranks, line: alive <= 1 ? `${this.api.name(top.id)} is the last one standing${ko}` : `Time! ${this.api.name(top.id)} wins on ${top.l} ${top.l === 1 ? 'life' : 'lives'}${ko}` };
   }
 }
+
+const me = (ctx: ViewCtx) => playerById(ctx, ctx.me).color;
 
 class PinballView implements View {
   private ctx!: ViewCtx;
@@ -339,7 +379,7 @@ class PinballView implements View {
   }
 
   ev(d: unknown): void {
-    const e = d as { e: string; i: number; k: number; lives: number; x: number };
+    const e = d as { e: string; i: number; k: number; lives: number; x: number; by: number; cost: number; nb: number };
     const { ctx } = this, mine = e.i === ctx.seat;
     if (e.e === 'bump') {
       this.bumpFlash.set(e.k, this.t);
@@ -357,12 +397,34 @@ class PinballView implements View {
         ctx.fx.flash('#FF4D6D', 0.35);
         ctx.sound.lose();
         ctx.sound.buzz(150);
-        this.bannerText = e.lives > 0 ? `Drained! ${e.lives} left` : 'Knocked out';
+        const who = e.by >= 0 ? `${playerById(ctx, ctx.players[e.by].id).name} got you! ` : '';
+        this.bannerText = e.lives > 0 ? `${who}${e.cost > 1 ? '-2! ' : ''}${e.lives} left` : `${who}Knocked out`;
+      } else if (e.by === ctx.seat) {
+        ctx.sound.coin();
+        ctx.sound.buzz(40);
+        ctx.fx.flash(me(ctx), 0.2);
+        this.bannerText = e.lives > 0 ? `Knock! ${pl.name} drained` : `You knocked out ${pl.name}!`;
       } else {
         ctx.sound.coin();
         this.bannerText = e.lives > 0 ? `${pl.name} drained one` : `${pl.name} is out`;
       }
       this.bannerAt = this.t;
+    } else if (e.e === 'multi') {
+      this.bannerText = `Multiball! ${e.nb} balls`;
+      this.bannerAt = this.t;
+      ctx.sound.coin();
+      ctx.fx.flash('#00F5D4', 0.2);
+    } else if (e.e === 'sudden') {
+      this.bannerText = 'Sudden death: drains cost 2';
+      this.bannerAt = this.t;
+      ctx.sound.lose();
+      ctx.fx.flash('#FF4D6D', 0.3);
+      ctx.fx.shake(8);
+    } else if (e.e === 'overtime') {
+      this.bannerText = 'Tied! Overtime: next drain loses';
+      this.bannerAt = this.t;
+      ctx.sound.lose();
+      ctx.fx.shake(10);
     } else if (e.e === 'spawn' && mine) ctx.sound.whoosh();
     else if (e.e === 'over') ctx.sound.win();
   }
@@ -568,7 +630,7 @@ class PinballView implements View {
       }
     }
     // HUD: everyone's lives
-    timeBar(c, w, (s.ends - now) / ROUND_MS, '#4CC9F0');
+    timeBar(c, w, (s.ends - now) / (s.sd > 1 ? 25000 : ROUND_MS), s.sd ? '#FF4D6D' : '#4CC9F0');
     ctx.players.forEach((p, i) => {
       const cw = w / n, x = cw * i + cw / 2, pl = playerById(ctx, p.id), mine = i === seat;
       if (mine) {
@@ -583,7 +645,15 @@ class PinballView implements View {
         c.arc(x + (k - (LIVES - 1) / 2) * 11, 44, 4, 0, TAU);
         c.fill();
       }
+      if (s.ko?.[i]) text(c, `${s.ko[i]} knock${s.ko[i] > 1 ? 's' : ''}`, x, 64, 10, 'rgba(255,255,255,.6)', { max: cw - 6 });
     });
+    if (s.sd && !s.over) {
+      const p = 0.5 + 0.5 * Math.sin(t * 8);
+      text(c, s.sd > 1 ? 'OVERTIME' : 'SUDDEN DEATH', w / 2, 86, 15, rgba('#FF4D6D', 0.6 + 0.4 * p), { weight: 700, shadow: true });
+      c.strokeStyle = rgba('#FF4D6D', 0.25 + 0.25 * p);
+      c.lineWidth = 4;
+      c.strokeRect(2, 2, w - 4, h - 4);
+    } else if (s.nb > 1) text(c, `${s.nb} balls`, w / 2, 86, 12, 'rgba(255,255,255,.45)', { weight: 600 });
     if (alive) {
       c.fillStyle = this.L.size ? 'rgba(255,255,255,.08)' : 'rgba(0,0,0,0)';
       c.fillRect(0, Y(PIV_Y) - 40, w / 2, h);
@@ -604,8 +674,8 @@ export const edgePinball: GameDef = {
   min: 2,
   max: 4,
   kind: 'Table versus',
-  blurb: 'Phones side by side make one table. Your phone holds your flippers and your drain.',
-  how: ['Lay the phones in a row, in the seat order shown', 'Tap the left or right half to flip. Balls roll between phones', 'Let one through and you lose a life. Last one standing wins'],
+  blurb: 'Phones side by side make one table. Guard your drain, flip balls into theirs.',
+  how: ['Lay the phones in a row. Tap left or right half to flip', 'Let a ball through and you lose a life. Flip one into a rival\'s drain for a knock', 'More balls join as it goes. Last 20 s: drains cost 2'],
   accent: '#00F5D4',
   table: true,
   host: () => new PinballHost(),

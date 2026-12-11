@@ -3,11 +3,11 @@
 // to the end of the row and back. Every pass scores for the whole table; three fizzles and it's over.
 
 import { TAU, bg, clamp, glow, hash, mix, rgba, rr, text, vignette, type C2D } from '../render/draw.ts';
-import { type GameDef, type HostApi, type HostGame, type View, type ViewCtx } from './api.ts';
+import { rankByScore, rng, type GameDef, type HostApi, type HostGame, type View, type ViewCtx } from './api.ts';
 import { DELAY, Interp, banner, playerById, pointer, timeBar } from './kit.ts';
 
-const ROUND_MS = 90000, LIVES = 3, RESPAWN_MS = 1400;
-const fuseFor = (level: number) => Math.max(2400, 4200 - level * 250);
+const ROUND_MS = 80000, FEVER_MS = 20000, RESPAWN_MS = 1400, FIZZLE = 3, STAR = 4;
+const fuseFor = (level: number, fever = false) => Math.max(2400, 4200 - level * 250) * (fever ? 0.75 : 1);
 const gapFor = (level: number) => Math.max(0.09, 0.17 - level * 0.012);
 const gateSpeed = (level: number) => 1.2 + level * 0.22;
 /** Where the gap in phone p's gate is centred, at host time now (ms). Same on every screen. */
@@ -17,7 +17,9 @@ export function gateY(p: number, level: number, now: number): number {
 export const gateX = (dir: number) => (dir > 0 ? 0.86 : 0.14);
 
 type Mode = 'drift' | 'held' | 'fly' | 'dead' | 'over';
-interface Snap { mode: Mode; ends: number; p: number; x: number; y: number; dir: number; fuse: number; lives: number; passes: number; level: number; best: number }
+interface Snap { mode: Mode; ends: number; p: number; x: number; y: number; dir: number; fuse: number; sc: number[]; chain: number; passes: number; level: number; star: number[]; fv: number }
+/** Points for a clean pass: 1, +2 for quick hands, +1 per 5 in the chain (up to +3), doubled in the fever. */
+export const passPoints = (fuseLeft: number, chain: number, fever: boolean) => (1 + Math.round(clamp(fuseLeft, 0, 1) * 2) + Math.min(3, Math.floor(chain / 5))) * (fever ? 2 : 1);
 
 class SparkHost implements HostGame {
   private api!: HostApi;
@@ -31,7 +33,14 @@ class SparkHost implements HostGame {
   private vy = 0;
   private dir = 1;
   private fuseEnd = 0;
-  private lives = LIVES;
+  private sc: number[] = [];
+  private chain = 0;
+  private bestChain = 0;
+  private flingFuse = 0;
+  private star: { p: number; x: number; y: number; until: number } | null = null;
+  private starNext = 0;
+  private fever = false;
+  private r: () => number = Math.random;
   private passes = 0;
   private level = 0;
   private respawnAt = 0;
@@ -39,11 +48,14 @@ class SparkHost implements HostGame {
   private ends = 0;
   private finished = false;
 
-  init(players: number[], _seed: number, api: HostApi): void {
+  init(players: number[], seed: number, api: HostApi): void {
     this.api = api;
     this.players = players;
     this.n = players.length;
+    this.sc = players.map(() => 0);
+    this.r = rng(seed ^ 0x5a5a);
     this.ends = api.now() + ROUND_MS;
+    this.starNext = api.now() + 9000;
     this.arrive(0, 0.3, 0.5, 0, 0, api.now() + 1500);
   }
 
@@ -55,20 +67,18 @@ class SparkHost implements HostGame {
     this.vy = vy;
     this.mode = 'drift';
     this.dir = p === this.n - 1 ? -1 : p === 0 ? 1 : this.dir;
-    this.fuseEnd = fuseFrom + fuseFor(this.level);
+    this.fuseEnd = fuseFrom + fuseFor(this.level, this.fever);
     this.gateChecked = false;
   }
 
   private fizzle(now: number, why: string): void {
-    this.lives--;
-    this.api.emit({ e: 'fizzle', p: this.p, x: this.x, y: this.y, why });
-    if (this.lives <= 0) {
-      this.mode = 'over';
-      this.ends = now + 2500;
-    } else {
-      this.mode = 'dead';
-      this.respawnAt = now + RESPAWN_MS;
-    }
+    // whoever let it fizzle pays, and the whole table's chain breaks
+    const lost = Math.min(this.sc[this.p], FIZZLE * (this.fever ? 2 : 1));
+    this.sc[this.p] -= lost;
+    this.api.emit({ e: 'fizzle', p: this.p, x: this.x, y: this.y, why, lost, chain: this.chain });
+    this.chain = 0;
+    this.mode = 'dead';
+    this.respawnAt = now + RESPAWN_MS;
   }
 
   input(pid: number, d: unknown): void {
@@ -88,6 +98,7 @@ class SparkHost implements HostGame {
       this.vx = this.dir * clamp(Math.abs(vx), 0.8, 3.2);
       this.vy = clamp(vy, -3, 3);
       this.mode = 'fly';
+      this.flingFuse = (this.fuseEnd - this.api.now()) / fuseFor(this.level, this.fever);
       this.gateChecked = (this.dir > 0 ? this.x > gateX(1) : this.x < gateX(-1));
       if (this.gateChecked) {
         // released past the gate: that's cheating the gate, so it fizzles
@@ -109,6 +120,19 @@ class SparkHost implements HostGame {
       this.ends = now + 2500;
       this.api.emit({ e: 'time' });
       return;
+    }
+    if (!this.fever && now >= this.ends - FEVER_MS) {
+      this.fever = true;
+      this.api.emit({ e: 'fever' });
+    }
+    // a bonus star now and then, on some phone along the row: fly through it for extra points
+    if (this.star && now >= this.star.until) {
+      this.star = null;
+      this.starNext = now + 4000;
+    }
+    if (!this.star && now >= this.starNext) {
+      this.star = { p: Math.floor(this.r() * this.n), x: 0.35 + this.r() * 0.3, y: 0.22 + this.r() * 0.56, until: now + 14000 };
+      this.api.emit({ e: 'starOn', p: this.star.p });
     }
     if (this.mode === 'dead') {
       if (now >= this.respawnAt) this.arrive(this.p, 0.5, 0.5, 0, 0, now);
@@ -151,11 +175,23 @@ class SparkHost implements HostGame {
         }
         this.api.emit({ e: 'gate', p: this.p });
       }
+      const st = this.star;
+      if (st && st.p === this.p && Math.hypot(this.x - st.x, (this.y - st.y) * 2) < 0.11) {
+        const pts = STAR * (this.fever ? 2 : 1);
+        this.sc[this.p] += pts;
+        this.api.emit({ e: 'star', p: this.p, x: st.x, y: st.y, pts });
+        this.star = null;
+        this.starNext = now + 6000 + this.r() * 4000;
+      }
       if (this.x > 1 || this.x < 0) {
-        const to = this.p + this.dir;
+        // the end phones see the spark half as often as the middle ones, so their passes count double
+        const end = this.p === 0 || this.p === this.n - 1, to = this.p + this.dir, pts = passPoints(this.flingFuse, this.chain, this.fever) * (end ? 2 : 1);
         this.passes++;
+        this.chain++;
+        this.bestChain = Math.max(this.bestChain, this.chain);
+        this.sc[this.p] += pts;
         if (this.passes % 3 === 0) this.level++;
-        this.api.emit({ e: 'pass', from: this.p, to, passes: this.passes, level: this.level });
+        this.api.emit({ e: 'pass', from: this.p, to, passes: this.passes, level: this.level, pts, chain: this.chain, y: this.y });
         this.arrive(to, this.x > 1 ? this.x - 1 : this.x + 1, this.y, this.vx, this.vy, now);
         this.dir = this.vx > 0 ? 1 : -1;
         if (to === this.n - 1) this.dir = -1;
@@ -167,13 +203,16 @@ class SparkHost implements HostGame {
 
   snapshot(): Snap {
     const now = this.api.now();
-    return { mode: this.mode, ends: this.ends, p: this.p, x: Math.round(this.x * 1000) / 1000, y: Math.round(this.y * 1000) / 1000, dir: this.dir, fuse: this.mode === 'drift' || this.mode === 'held' ? Math.max(0, this.fuseEnd - now) / fuseFor(this.level) : 0, lives: this.lives, passes: this.passes, level: this.level, best: 0 };
+    const st = this.star;
+    return { mode: this.mode, ends: this.ends, p: this.p, x: Math.round(this.x * 1000) / 1000, y: Math.round(this.y * 1000) / 1000, dir: this.dir, fuse: this.mode === 'drift' || this.mode === 'held' ? Math.max(0, this.fuseEnd - now) / fuseFor(this.level, this.fever) : 0, sc: this.sc, chain: this.chain, passes: this.passes, level: this.level, star: st ? [st.p, Math.round(st.x * 1000) / 1000, Math.round(st.y * 1000) / 1000] : [], fv: this.fever ? 1 : 0 };
   }
 
   done() {
     if (!this.finished) return null;
-    const pts = clamp(2 + Math.floor(this.passes / 2), 2, 10);
-    return { ranks: this.players.map((id) => ({ id, place: 1, points: pts })), line: `The table passed the spark ${this.passes} times` };
+    const ranks = rankByScore(new Map(this.players.map((id, i) => [id, this.sc[i]])));
+    const top = ranks.filter((r) => r.place === 1).map((r) => this.api.name(r.id));
+    const who = top.length > 1 ? `${top.join(' and ')} tied` : `${top[0]} led`;
+    return { ranks, line: `${who} with ${Math.max(...this.sc)} pts. Best chain: ${this.bestChain}` };
   }
 }
 
@@ -194,6 +233,7 @@ class SparkView implements View {
   private bannerAt = -9;
   private trail: { x: number; y: number; a: number }[] = [];
   private flashEdge = 0;
+  private pops: { x: number; y: number; txt: string; col: string; at: number }[] = [];
 
   mount(canvas: HTMLCanvasElement, ctx: ViewCtx): void {
     this.ctx = ctx;
@@ -262,16 +302,23 @@ class SparkView implements View {
   }
 
   ev(d: unknown): void {
-    const e = d as { e: string; p: number; to: number; from: number; passes: number; level: number; x: number; y: number; why: string };
-    const { ctx } = this, mine = (p: number) => p === ctx.seat;
+    const e = d as { e: string; p: number; to: number; from: number; passes: number; level: number; x: number; y: number; why: string; pts: number; chain: number; lost: number };
+    const { ctx } = this, mine = (p: number) => p === ctx.seat, name = (p: number) => playerById(ctx, ctx.players[p].id).name;
     if (e.e === 'pass') {
       if (mine(e.to)) {
         ctx.sound.pop();
         ctx.sound.buzz(30);
         ctx.fx.burst(e.to > e.from ? 4 : this.w - 4, (this.s?.y ?? 0.5) * this.h, '#FFD23F', 24, 260);
       }
-      if (mine(e.from)) ctx.sound.coin();
-      if (e.passes % 3 === 0) {
+      if (mine(e.from)) {
+        ctx.sound.coin();
+        this.pops.push({ x: e.to > e.from ? this.w - 40 : 40, y: e.y * this.h, txt: `+${e.pts}`, col: '#FFD23F', at: this.t });
+      }
+      if (e.chain > 0 && e.chain % 10 === 0) {
+        this.bannerText = `Chain of ${e.chain}! Passes worth more`;
+        this.bannerAt = this.t;
+        ctx.sound.win();
+      } else if (e.passes % 3 === 0) {
         this.bannerText = `Level ${e.level + 1}: gates speed up`;
         this.bannerAt = this.t;
       }
@@ -282,9 +329,32 @@ class SparkView implements View {
         ctx.fx.shake(12);
         ctx.fx.flash('#FF4D6D', 0.3);
         ctx.sound.buzz(150);
+        if (e.lost) this.pops.push({ x: e.x * this.w, y: e.y * this.h - 30, txt: `-${e.lost}`, col: '#FF4D6D', at: this.t });
       }
-      this.bannerText = e.why === 'fuse' ? 'The fuse ran out' : 'Hit the gate';
+      const broke = e.chain >= 3 ? ` Chain of ${e.chain} broken` : '';
+      this.bannerText = mine(e.p) ? (e.why === 'fuse' ? 'Fuse ran out!' : 'Hit the gate!') + broke : `${name(e.p)} fizzled!${broke}`;
       this.bannerAt = this.t;
+    } else if (e.e === 'star') {
+      if (mine(e.p)) {
+        ctx.fx.burst(e.x * this.w, e.y * this.h, '#4CC9F0', 36, 320);
+        ctx.sound.win();
+        ctx.sound.buzz(60);
+        this.pops.push({ x: e.x * this.w, y: e.y * this.h - 30, txt: `+${e.pts}`, col: '#4CC9F0', at: this.t });
+      } else ctx.sound.coin();
+      this.bannerText = mine(e.p) ? 'Star! Bonus points' : `${name(e.p)} grabbed the star`;
+      this.bannerAt = this.t;
+    } else if (e.e === 'starOn') {
+      if (mine(e.p)) {
+        this.bannerText = 'A star on your phone! Fly through it';
+        this.bannerAt = this.t;
+        ctx.sound.tick();
+      }
+    } else if (e.e === 'fever') {
+      this.bannerText = 'Fever! Double points, short fuses';
+      this.bannerAt = this.t;
+      ctx.fx.flash('#F15BB5', 0.35);
+      ctx.fx.shake(8);
+      ctx.sound.win();
     } else if (e.e === 'gate' && mine(e.p)) {
       ctx.sound.tick();
       ctx.fx.ringAt(gateX(this.s?.dir ?? 1) * this.w, (this.s?.y ?? 0.5) * this.h, '#3DDC97', 60);
@@ -386,6 +456,35 @@ class SparkView implements View {
     c.lineTo(ax - dir * 10, h * 0.5 + 36);
     c.fill();
 
+    // fever tints the board
+    if (s.fv) {
+      c.fillStyle = `rgba(241,91,181,${0.08 + 0.05 * Math.sin(t * 6)})`;
+      c.fillRect(0, 0, w, h);
+    }
+    // the bonus star, if it's on my phone
+    if (s.star.length && s.star[0] === seat) {
+      const sx = s.star[1] * w, sy = s.star[2] * h, R = 0.11 * w * 0.8, spin = t * 1.5;
+      c.save();
+      c.globalAlpha = s.p === seat ? 1 : 0.45;
+      glow(c, sx, sy, R * 2.6, '#4CC9F0', 0.55 + 0.15 * Math.sin(t * 6));
+      c.save();
+      c.translate(sx, sy);
+      c.rotate(spin);
+      c.beginPath();
+      for (let k = 0; k < 10; k++) {
+        const rad = (k % 2 ? 0.42 : 1) * R, a = (k / 10) * TAU - Math.PI / 2;
+        c.lineTo(Math.cos(a) * rad, Math.sin(a) * rad);
+      }
+      c.closePath();
+      c.fillStyle = '#4CC9F0';
+      c.fill();
+      c.strokeStyle = '#fff';
+      c.lineWidth = 2;
+      c.stroke();
+      c.restore();
+      text(c, `+${STAR * (s.fv ? 2 : 1)}`, sx, sy + R + 16, 13, '#bdf0ff', { weight: 700, shadow: true });
+      c.restore();
+    }
     // the spark
     const sp = this.sparkPos();
     if (sp) {
@@ -472,18 +571,19 @@ class SparkView implements View {
     if (fe > 0) glow(c, s.dir > 0 ? 0 : w, s.y * h, 160 * fe, '#FFD23F', fe);
     // HUD
     timeBar(c, w, (s.ends - now) / ROUND_MS, '#FFD23F');
-    text(c, `${s.passes}`, w / 2, 52, 40, '#fff', { weight: 700, shadow: true });
-    text(c, 'passes', w / 2, 80, 12, 'rgba(255,255,255,.6)');
-    for (let i = 0; i < LIVES; i++) {
-      const lx = 22 + i * 22, alive = i < s.lives;
-      glow(c, lx, 30, 14, '#FFD23F', alive ? 0.6 : 0);
-      c.fillStyle = alive ? '#FFD23F' : 'rgba(255,255,255,.15)';
-      c.beginPath();
-      c.arc(lx, 30, 6, 0, TAU);
-      c.fill();
+    const mySc = s.sc[seat] ?? 0, place = 1 + s.sc.filter((v) => v > mySc).length;
+    text(c, `${mySc}`, w / 2, 52, 40, '#fff', { weight: 700, shadow: true });
+    text(c, `your points · ${place === 1 ? 'leading' : `#${place}`}${seat === 0 || seat === n - 1 ? ' · end phone: passes x2' : ''}`, w / 2, 80, 12, 'rgba(255,255,255,.6)');
+    const chainCol = s.chain >= 10 ? '#F15BB5' : s.chain >= 5 ? '#FFD23F' : '#fff';
+    text(c, `chain ${s.chain}`, 14, 30, 14, chainCol, { align: 'left', weight: 700 });
+    text(c, s.fv ? 'FEVER x2' : `Level ${s.level + 1}`, w - 14, 30, 12, s.fv ? '#F15BB5' : 'rgba(255,255,255,.6)', { align: 'right', weight: s.fv ? 700 : 400 });
+    // floating +points
+    this.pops = this.pops.filter((p) => t - p.at < 1.1);
+    for (const p of this.pops) {
+      const k = (t - p.at) / 1.1;
+      text(c, p.txt, clamp(p.x, 30, w - 30), p.y - k * 50, 26, rgba(p.col, 1 - k), { weight: 700, shadow: true });
     }
-    text(c, `Level ${s.level + 1}`, w - 14, 30, 12, 'rgba(255,255,255,.6)', { align: 'right' });
-    if (s.mode === 'over') text(c, s.lives <= 0 ? 'Out of sparks' : 'Time!', w / 2, h * 0.42, 34, '#fff', { weight: 700, shadow: true });
+    if (s.mode === 'over') text(c, 'Time!', w / 2, h * 0.42, 34, '#fff', { weight: 700, shadow: true });
     vignette(c, w, h, 0.35);
     banner(c, w, h * 0.62, this.bannerText, (t - this.bannerAt) / 1.6, '#fff', 30);
     void dt;
@@ -504,9 +604,9 @@ export const sparkChain: GameDef = {
   name: 'Spark Chain',
   min: 3,
   max: 8,
-  kind: 'Table co-op',
-  blurb: 'Phones edge to edge. Flick the spark through your gate onto the next phone.',
-  how: ['Lay the phones in a row, in the seat order shown', 'Grab the spark and flick it through your moving gate', 'It runs to the end and back. Three fizzles and it\'s over'],
+  kind: 'Table relay',
+  blurb: 'Phones edge to edge. Flick the spark through your gate. Quick hands score.',
+  how: ['Lay the phones in a row. Grab the spark, flick it through your gate', 'Fast passes and long chains score more. Fizzle it and you lose 3', 'Fly through stars for bonus. Last 20 s: fever, double points'],
   accent: '#FFD23F',
   table: true,
   host: () => new SparkHost(),

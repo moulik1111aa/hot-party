@@ -1,5 +1,7 @@
 // Lantern Hunt: catch fireflies in a dark meadow. Your lantern lets you see, and lets everyone see you.
-// Switch it off to vanish (only your eyes glow up close), but then you're nearly blind. Pounce to steal.
+// Switch it off to vanish (only your eyes glow up close), but then you're nearly blind. Pounce to steal:
+// more from the dark (an ambush) and more from the leader, whose crown shows from further away.
+// The last 15 seconds are the Swarm: golden fireflies pour in and every catch counts double.
 
 import { TAU, blob, clamp, dizzy, glow, hash, mix, rgba, text, vignette, type C2D } from '../render/draw.ts';
 import { rankByScore, rng, type GameDef, type HostApi, type HostGame, type View, type ViewCtx, tieLine } from './api.ts';
@@ -8,6 +10,7 @@ import { DELAY, Interp, Stick, banner, lerpById, playerById, pointer, scoreRow, 
 const MOON_RES = 1.5;
 const SIZE = 900, R = 18, SPEED = 200, DARK_SPEED = 230, LIT = 210, DIM = 80, ROUND_MS = 70000;
 const DASH_MS = 230, DASH_SPEED = 720, COOLDOWN = 3000, STUN = 1500, FLIES = 16;
+const SWARM_MS = 15000, CAP = 5, LEAD_CAP = 8, AMBUSH = 2, CROWN_SEEN = 190;
 
 export interface Rock { x: number; y: number; r: number }
 /** The meadow's rocks, the same on every screen because it comes from the game's seed. */
@@ -20,10 +23,11 @@ export function meadow(seed: number): Rock[] {
   return rocks;
 }
 
-interface Pl { id: number; x: number; y: number; mx: number; my: number; fx: number; fy: number; on: boolean; bat: number; cd: number; stun: number; dash: number; score: number }
+interface Pl { id: number; x: number; y: number; mx: number; my: number; fx: number; fy: number; on: boolean; bat: number; cd: number; stun: number; dash: number; score: number; amb?: boolean }
 interface Fly { id: number; x: number; y: number; g: number }
 interface SP { id: number; x: number; y: number; on: number; dim: number; dash: number; stun: number }
-interface Snap { ends: number; me: { x: number; y: number; on: boolean; bat: number; cd: number; stun: number }; ps: SP[]; ff: Fly[]; scores: Record<number, number> }
+/** lead: the one player ahead of everyone (-1 if tied or nobody scored). swarm: 1 in the last 15 s. */
+interface Snap { ends: number; lead: number; swarm: number; me: { x: number; y: number; on: boolean; bat: number; cd: number; stun: number }; ps: SP[]; ff: Fly[]; scores: Record<number, number> }
 
 class LanternHost implements HostGame {
   private api!: HostApi;
@@ -34,7 +38,18 @@ class LanternHost implements HostGame {
   private fid = 0;
   private ends = 0;
   private nextGold = 0;
+  private swarm = false;
   private finished = false;
+
+  /** The one player strictly ahead of all others, or -1. */
+  private leader(): number {
+    let best = -1, top = 0, tie = false;
+    for (const p of this.ps.values()) {
+      if (p.score > top) [best, top, tie] = [p.id, p.score, false];
+      else if (p.score === top && top > 0) tie = true;
+    }
+    return tie ? -1 : best;
+  }
 
   init(players: number[], seed: number, api: HostApi): void {
     this.api = api;
@@ -77,6 +92,7 @@ class LanternHost implements HostGame {
     if (m.pounce && now >= p.cd && now >= p.stun) {
       p.dash = now + DASH_MS;
       p.cd = now + COOLDOWN;
+      p.amb = !p.on;
       this.api.emit({ e: 'dash', id: pid });
     }
   }
@@ -117,24 +133,40 @@ class LanternHost implements HostGame {
         }
       }
     }
-    // pounces that land
+    // pounces that land: half their fireflies, up to 5 (8 from the leader), +2 for an ambush from the dark
+    const lead = this.leader();
     for (const a of this.ps.values()) {
       if (now >= a.dash) continue;
       for (const b of this.ps.values()) {
         if (a === b || now < b.stun || Math.hypot(a.x - b.x, a.y - b.y) > R * 2.3) continue;
-        const n = Math.min(5, Math.ceil(b.score / 2));
+        if (now < b.dash) {
+          // two pounces meet head on: both bounce off, nobody steals
+          a.dash = b.dash = now;
+          this.api.emit({ e: 'clash', x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 });
+          break;
+        }
+        const crown = b.id === lead, amb = !!a.amb;
+        const n = Math.min(b.score, Math.min(crown ? LEAD_CAP : CAP, Math.ceil(b.score / 2)) + (amb ? AMBUSH : 0));
         b.score -= n;
         a.score += n;
         b.stun = now + STUN;
         a.dash = now;
-        this.api.emit({ e: 'pounce', a: a.id, b: b.id, n, x: b.x, y: b.y });
+        this.api.emit({ e: 'pounce', a: a.id, b: b.id, n, x: b.x, y: b.y, amb: amb ? 1 : 0, crown: crown ? 1 : 0 });
+        break;
       }
     }
     // fireflies drift and get caught
+    if (!this.swarm && now >= this.ends - SWARM_MS) {
+      // the Swarm: three golden fireflies at once, and every catch counts double from here
+      this.swarm = true;
+      for (let i = 0; i < 3; i++) this.flies.push(this.spawn(1));
+      this.nextGold = now + 6000;
+      this.api.emit({ e: 'swarm' });
+    }
     if (now >= this.nextGold) {
-      this.nextGold = now + 15000;
+      this.nextGold = now + (this.swarm ? 6000 : 15000);
       this.flies.push(this.spawn(1));
-      this.api.emit({ e: 'gold' });
+      if (!this.swarm) this.api.emit({ e: 'gold' });
     }
     for (let i = this.flies.length - 1; i >= 0; i--) {
       const f = this.flies[i];
@@ -142,7 +174,7 @@ class LanternHost implements HostGame {
       f.y = clamp(f.y + Math.cos(now / 900 + f.id * 1.7) * 14 * s, 30, SIZE - 30);
       for (const p of this.ps.values()) {
         if (now < p.stun || Math.hypot(p.x - f.x, p.y - f.y) > R + 16) continue;
-        const v = f.g ? 3 : 1;
+        const v = (f.g ? 3 : 1) * (this.swarm ? 2 : 1);
         p.score += v;
         this.api.emit({ e: 'catch', id: p.id, x: f.x, y: f.y, v });
         if (f.g) this.flies.splice(i, 1);
@@ -155,18 +187,20 @@ class LanternHost implements HostGame {
   snapshot(pid: number): Snap {
     const me = this.ps.get(pid)!, now = this.api.now();
     const lit = [...this.ps.values()].filter((p) => p.on);
+    const lead = this.leader();
     const ps: SP[] = [];
     for (const p of this.ps.values()) {
       if (p.id === pid) continue;
       const d = Math.hypot(p.x - me.x, p.y - me.y);
       // a lit player is seen by all; an unlit one only up close, or inside someone else's light
       const inLight = lit.some((l) => l !== p && Math.hypot(l.x - p.x, l.y - p.y) < LIT * 0.8);
-      if (p.on || d < DIM + 20 || inLight) ps.push({ id: p.id, x: Math.round(p.x), y: Math.round(p.y), on: p.on ? 1 : 0, dim: !p.on && !inLight ? 1 : 0, dash: now < p.dash ? 1 : 0, stun: now < p.stun ? 1 : 0 });
+      // the leader's crown glints in the dark: seen from further away
+      if (p.on || d < DIM + 20 || inLight || (p.id === lead && d < CROWN_SEEN)) ps.push({ id: p.id, x: Math.round(p.x), y: Math.round(p.y), on: p.on ? 1 : 0, dim: !p.on && !inLight ? 1 : 0, dash: now < p.dash ? 1 : 0, stun: now < p.stun ? 1 : 0 });
     }
     const sight = me.on ? LIT : DIM;
     const ff = this.flies.filter((f) => Math.hypot(f.x - me.x, f.y - me.y) < sight + 10 || lit.some((l) => Math.hypot(l.x - f.x, l.y - f.y) < LIT)).map((f) => ({ id: f.id, x: Math.round(f.x), y: Math.round(f.y), g: f.g }));
     return {
-      ends: this.ends,
+      ends: this.ends, lead, swarm: this.swarm ? 1 : 0,
       me: { x: Math.round(me.x), y: Math.round(me.y), on: me.on, bat: Math.round(me.bat), cd: Math.max(0, me.cd - now), stun: now < me.stun ? 1 : 0 },
       ps, ff,
       scores: Object.fromEntries([...this.ps.values()].map((p) => [p.id, p.score])),
@@ -247,7 +281,7 @@ class LanternView implements View {
   }
 
   ev(d: unknown): void {
-    const e = d as { e: string; id: number; a: number; b: number; n: number; x: number; y: number; v: number };
+    const e = d as { e: string; id: number; a: number; b: number; n: number; x: number; y: number; v: number; amb: number; crown: number };
     const { ctx } = this, me = ctx.me;
     const sx = (x: number) => (x - this.cam.x) * this.scale + this.w / 2, sy = (y: number) => (y - this.cam.y) * this.scale + this.h / 2;
     if (e.e === 'catch') {
@@ -263,15 +297,23 @@ class LanternView implements View {
         ctx.fx.flash('#FF4D6D', 0.35);
         ctx.sound.hit();
         ctx.sound.buzz(120);
-        this.bannerText = e.n ? `${playerById(ctx, e.a).name} stole ${e.n}!` : 'Pounced!';
+        this.bannerText = e.n ? `${playerById(ctx, e.a).name} ${e.amb ? 'ambushed you' : 'stole'}: -${e.n}` : 'Pounced!';
         this.bannerAt = this.t;
       } else if (e.a === me) {
         ctx.fx.shake(7);
         ctx.fx.slowmo(0.35, 380);
         ctx.sound.pop();
-        this.bannerText = e.n ? `Stole ${e.n}!` : 'Got them!';
+        this.bannerText = e.n ? `${e.amb ? 'Ambush! ' : ''}${e.crown ? 'Crown hit! ' : ''}+${e.n}` : 'Got them!';
         this.bannerAt = this.t;
       }
+    } else if (e.e === 'clash') {
+      ctx.fx.ringAt(sx(e.x), sy(e.y), '#FFD23F', 70);
+      ctx.sound.bounce();
+    } else if (e.e === 'swarm') {
+      this.bannerText = 'The Swarm! Every catch ×2';
+      this.bannerAt = this.t;
+      ctx.fx.flash('#FFD23F', 0.35);
+      ctx.sound.win();
     } else if (e.e === 'gold') {
       this.bannerText = 'A golden firefly appeared';
       this.bannerAt = this.t;
@@ -371,6 +413,7 @@ class LanternView implements View {
     for (const p of ps) {
       const pl = playerById(ctx, p.id);
       this.trailFor(c, p.id, p.x, p.y, p.dash === 1, pl.color);
+      if (p.id === s.lead) this.crown(c, p.x, p.y - (p.dim ? 18 : 30), t);
       if (p.dim) {
         for (const ex of [-7, 7]) {
           glow(c, p.x + ex, p.y - 4, 12, '#E8FF7A', 0.6);
@@ -391,6 +434,7 @@ class LanternView implements View {
     blob(c, meX, meY, R, me.color, t, { seed: 0, mouth: s.me.stun ? 'o' : 'smile', alpha: s.me.on ? 1 : 0.55, eyes: true });
     if (s.me.on) this.lanternAt(c, meX + 16, meY - 10, t, me.color);
     if (s.me.stun) dizzy(c, meX, meY - 26, t);
+    if (s.lead === ctx.me) this.crown(c, meX, meY - 30, t);
     c.restore();
 
     // the edge of sight
@@ -403,7 +447,8 @@ class LanternView implements View {
     // HUD
     timeBar(c, w, (s.ends - now) / ROUND_MS, '#FFB347');
     scoreRow(c, ctx, s.scores, 34, w);
-    if (!s.me.on) text(c, 'Hidden: only your eyes show up close', w / 2, 70, 13, 'rgba(200,210,255,.8)', { weight: 600 });
+    const sub = s.swarm ? 'SWARM: every catch counts double' : s.lead === ctx.me ? 'You lead: your crown shows in the dark' : !s.me.on ? 'Hidden: pounce now for an ambush (+2)' : '';
+    if (sub) text(c, sub, w / 2, 70, 13, s.swarm || s.lead === ctx.me ? '#FFD23F' : 'rgba(200,210,255,.8)', { weight: 600 });
     this.button(c, 'lamp', s.me.on ? 'Light' : 'Dark', s.me.on ? '#FFB347' : '#6C7BFF', s.me.bat / 100);
     this.button(c, 'pounce', 'Pounce', '#FF4D6D', 1 - s.me.cd / COOLDOWN);
     this.stick.draw(c, me.color);
@@ -462,6 +507,22 @@ class LanternView implements View {
     c.restore();
   }
 
+  private crown(c: C2D, x: number, y: number, t: number): void {
+    const b = Math.sin(t * 4) * 1.5;
+    glow(c, x, y + b, 22, '#FFD23F', 0.55);
+    c.fillStyle = '#FFD23F';
+    c.beginPath();
+    c.moveTo(x - 10, y + 5 + b);
+    c.lineTo(x - 10, y - 3 + b);
+    c.lineTo(x - 5, y + 1 + b);
+    c.lineTo(x, y - 7 + b);
+    c.lineTo(x + 5, y + 1 + b);
+    c.lineTo(x + 10, y - 3 + b);
+    c.lineTo(x + 10, y + 5 + b);
+    c.closePath();
+    c.fill();
+  }
+
   private lanternAt(c: C2D, x: number, y: number, t: number, col: string): void {
     const sw = Math.sin(t * 4) * 0.15;
     c.save();
@@ -515,7 +576,7 @@ export const lanternHunt: GameDef = {
   max: 6,
   kind: 'Stealth action',
   blurb: 'Your lantern lets you see fireflies, and lets everyone see you.',
-  how: ['Drag anywhere to move and catch fireflies', 'Light on: you see far, everyone sees you. Dark: you hide', 'Pounce on someone to steal half their fireflies'],
+  how: ['Drag to move and catch fireflies. Light: you see far, but everyone sees you', 'Dark: you hide and move faster. Pounce from the dark steals more', 'The leader wears a crown. The last 15 s, catches count double'],
   accent: '#FFB347',
   host: () => new LanternHost(),
   view: () => new LanternView(),

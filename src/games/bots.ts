@@ -6,6 +6,7 @@ import { COLS, DIRS, dist, open } from './whisper.ts';
 import { gateX, gateY } from './spark.ts';
 import { PIV_Y } from './pinball.ts';
 import { PER, slotOf } from './mosaic.ts';
+import { PW as HPW } from './huddle.ts';
 
 export interface Bot {
   tick?(now: number, view: any): void;
@@ -13,6 +14,73 @@ export interface Bot {
 }
 
 export const BOTS: Record<string, (ctx: ViewCtx) => Bot> = {
+  huddle: (ctx) => {
+    let last = 0, m = 0, j = 0, lastX = -9, stillFor = 0, jumpOff = 0, beat = -1;
+    const send = (nm: number, nj: number) => {
+      if (nm !== m) ctx.send({ m: (m = nm) });
+      if (nj !== j) ctx.send({ j: (j = nj) });
+    };
+    return {
+      tick(now, view) {
+        const s = view.s, lv = view.lv;
+        if (!s || !lv || s.ph !== 'play') return send(0, 0);
+        if (now - last < 90) return;
+        last = now;
+        const me = s.ps.find((p: number[]) => p[0] === ctx.me);
+        if (!me) return;
+        const x = me[1] + HPW / 2, y = me[2], ground = (me[5] & 1) !== 0, seat = ctx.seat;
+        let tx = lv.exit[0] + 0.5, stomp = false;
+        const hasC = lv.g.some((r: string[]) => r.includes('c'));
+        let pushing = false;
+        if (s.b && s.b[0] < 29.5 && x < s.b[0] + 2.5) {
+          // lean on the crate from the left; climb down if standing on it
+          if (y > s.b[1] - 0.5 && x < s.b[0]) (tx = s.b[0] + 1), (pushing = true);
+          else tx = s.b[0] - 1;
+        }
+        let reach = false;
+        if (s.key && s.key[2] < 0 && seat % 2 === 0) {
+          // a key up on a shelf: wait beside it and hop onto whoever is there
+          const high = s.key[1] < y - 1.5;
+          tx = high && y + 0.9 > s.key[1] + 0.75 ? s.key[0] - 1.5 : s.key[0] + 0.3;
+          reach = high && Math.abs(tx - x) < 0.5;
+        }
+        let first = false;
+        lv.plates.forEach((p: any, i: number) => {
+          const shut = (s.g[i] ?? 0) < 0.5, mid = (p.x0 + p.x1) / 2;
+          if (!shut || first) return;
+          if (p.gx > p.x0 && x < p.gx) (tx = mid), (first = true);
+          if (hasC && i === 0) tx = s.ch === ctx.me ? mid : 7;
+          if (lv.see >= 0 && p.row < 8) {
+            // a switch up on the cliff: fling someone there with the see-saw
+            if (y < p.row + 0.5) tx = mid;
+            else if (x < p.gx) {
+              if (seat === 0 || s.act < 2) tx = lv.see + 2.5;
+              else (tx = lv.see - 2.4 + ((seat - 1) % 3) * 0.95), (stomp = true);
+            }
+          }
+        });
+        const hp = lv.plates.findIndex((p: any) => p.row < 8), high = lv.plates[hp];
+        if (high && lv.see >= 0 && y < high.row + 0.5 && s.key && s.key[2] < 0 && (s.g[hp] ?? 0) > 0.5) tx = s.key[0] + 0.3;
+        let nm = Math.abs(tx - x) > 0.35 ? Math.sign(tx - x) : 0;
+        if (high && !ground && me[4] < -8 && x < high.gx + 1 && x > lv.see) nm = 1; // flung: steer onto the cliff
+        stillFor = nm && Math.abs(x - lastX) < 0.02 ? stillFor + 1 : 0;
+        lastX = x;
+        let nj = 0;
+        const solo = s.act < 2 && !!high && y > 9 && x < high.gx && Math.abs(tx - x) < 0.5; // alone, the see-saw is a spring
+        const wantJump = (stillFor > 3 + (seat % 4) * 3 && !pushing) || (solo && Math.abs(tx - x) < 0.6) || (reach && Math.random() < 0.15);
+        // stompers jump together on a shared beat of the host clock
+        const b = Math.floor(ctx.clock() / 1100);
+        if (stomp && ground && Math.abs(tx - x) < 0.6 && b !== beat) (beat = b), (jumpOff = now + 200);
+        if (wantJump && now > jumpOff + 120) {
+          jumpOff = now + 260;
+          stillFor = 0;
+        }
+        if (now < jumpOff) nj = 1;
+        if (stomp && ground && j) nj = 0;
+        send(nm, nj);
+      },
+    };
+  },
   mosaic: (ctx) => {
     let last = 0;
     return {
@@ -37,15 +105,20 @@ export const BOTS: Record<string, (ctx: ViewCtx) => Bot> = {
   },
   pinball: (ctx) => {
     let upUntil = [0, 0], sent = [false, false];
-    const skill = 0.6 + Math.random() * 0.35;
+    // like a person: decide once per ball approach whether they react, with a short reaction delay
+    const skill = 0.82 + Math.random() * 0.14, plan = new Map<string, { at: number; until: number }>();
     return {
       tick(now, view) {
         const s = view.s;
         if (!s) return;
+        for (const [k, p] of plan) if (now > p.until) plan.delete(k);
         for (const b of s.balls) {
           for (const side of [0, 1]) {
-            const px = ctx.seat + (side ? 0.8 : 0.2) + (side ? -0.12 : 0.12);
-            if (Math.abs(b.x - px) < 0.16 && b.y > PIV_Y - 0.2 && b.y < PIV_Y + 0.05 && Math.random() < skill * 0.5) upUntil[side] = now + 220;
+            const px = ctx.seat + (side ? 0.8 : 0.2) + (side ? -0.12 : 0.12), key = `${b.id}:${side}`;
+            if (!(Math.abs(b.x - px) < 0.16 && b.y > PIV_Y - 0.2 && b.y < PIV_Y + 0.05)) continue;
+            if (!plan.has(key)) plan.set(key, { at: Math.random() < skill ? now + 30 + Math.random() * 110 : -1, until: now + 700 });
+            const p = plan.get(key)!;
+            if (p.at > 0 && now >= p.at && now < p.at + 200) upUntil[side] = now + 200;
           }
         }
         for (const side of [0, 1]) {
@@ -72,7 +145,8 @@ export const BOTS: Record<string, (ctx: ViewCtx) => Bot> = {
         since = now + 99999;
         const vx = s.dir * (1.1 + Math.random() * 0.5), x = clamp(s.x, 0.3, 0.7);
         const tGate = Math.abs(gateX(s.dir) - x) / Math.abs(vx);
-        const target = gateY(ctx.seat, s.level, ctx.clock() + tGate * 1000 + 40) + (Math.random() - 0.5) * 0.12;
+        // aim gets shakier as the gates speed up, like a person's would
+        const target = gateY(ctx.seat, s.level, ctx.clock() + tGate * 1000 + 40) + (Math.random() - 0.5) * (0.1 + 0.02 * s.level);
         let vy = (target - s.y) / tGate;
         ctx.send({ fling: [x, s.y, vx, vy] });
       },
@@ -88,9 +162,16 @@ export const BOTS: Record<string, (ctx: ViewCtx) => Bot> = {
         last = now;
         if (view.isNav()) {
           // point each of my runners one step along the best path
-          const d = dist(m.w, m.gold);
           const runner = s.ps.filter((p: any) => p.team === s.team)[Math.floor(Math.random() * 9) % Math.max(1, s.ps.filter((p: any) => p.team === s.team).length)];
           if (!runner) return;
+          // the chest is locked until the team holds a shard: steer to the nearest one first
+          let goal = m.gold;
+          if (!s.key) {
+            const fromR = dist(m.w, [runner.x, runner.y]);
+            const left = m.shards.filter((_: any, k: number) => !(s.got & (1 << k))).sort((a: any, b: any) => fromR[a[1] * COLS + a[0]] - fromR[b[1] * COLS + b[0]]);
+            if (left.length) goal = left[0];
+          }
+          const d = dist(m.w, goal);
           let best = -1;
           for (let k = 0; k < 4; k++) if (open(m.w, runner.x, runner.y, k) && d[(runner.y + DIRS[k][1]) * COLS + runner.x + DIRS[k][0]] < d[runner.y * COLS + runner.x]) best = k;
           if (best < 0) return;
@@ -102,6 +183,16 @@ export const BOTS: Record<string, (ctx: ViewCtx) => Bot> = {
         visits.set(here, (visits.get(here) ?? 0) + 1);
         const arrow = s.arrows.find((a: any) => a.x === s.me.x && a.y === s.me.y);
         let dir = arrow && open(m.w, s.me.x, s.me.y, arrow.d) ? arrow.d : -1;
+        if (dir < 0 && s.hint) {
+          // the gold pointer: head roughly toward the treasure, avoiding well-trodden squares
+          const left = m.shards.filter((_: any, k: number) => !(s.got & (1 << k)));
+          const g = s.key || !left.length ? m.gold : left.sort((a: any, b: any) => Math.hypot(a[0] - s.me.x, a[1] - s.me.y) - Math.hypot(b[0] - s.me.x, b[1] - s.me.y))[0];
+          const cost = (k: number) => {
+            const nx = s.me.x + DIRS[k][0], ny = s.me.y + DIRS[k][1];
+            return Math.abs(nx - g[0]) + Math.abs(ny - g[1]) + 2 * (visits.get(ny * COLS + nx) ?? 0) + Math.random();
+          };
+          dir = [0, 1, 2, 3].filter((k) => open(m.w, s.me.x, s.me.y, k)).sort((a, b) => cost(a) - cost(b))[0] ?? -1;
+        }
         if (dir < 0) {
           const opts = [0, 1, 2, 3].filter((k) => open(m.w, s.me.x, s.me.y, k));
           opts.sort((a, b) => (visits.get((s.me.y + DIRS[a][1]) * COLS + s.me.x + DIRS[a][0]) ?? 0) - (visits.get((s.me.y + DIRS[b][1]) * COLS + s.me.x + DIRS[b][0]) ?? 0) + (Math.random() - 0.5));
@@ -127,6 +218,7 @@ export const BOTS: Record<string, (ctx: ViewCtx) => Bot> = {
           ctx.send({ run: pup.st > (s.order === 'help' ? 40 : 10) });
         } else if (s.ph === 'guess' && guessed !== s.round) {
           guessed = s.round;
+          ctx.send({ gorder: Math.random() < 0.5 ? 'help' : 'sink' });
           const others = ctx.players.filter((p) => p.id !== ctx.me);
           ctx.send({ guess: others[Math.floor(Math.random() * others.length)].id });
         }
@@ -161,17 +253,19 @@ export const BOTS: Record<string, (ctx: ViewCtx) => Bot> = {
     };
   },
   chord: (ctx) => {
-    let target = -1, lastRound = -1, p = 60;
+    let target = -1, lastRound = -1, p = 60, wait = 0;
     return {
-      tick(_n, view) {
+      tick(n, view) {
         const s = view.s;
         if (!s) return;
         if (s.round !== lastRound) {
           lastRound = s.round;
-          // each bot aims at the chord note for its seat (players talk to each other in real life)
+          // each bot aims at the chord note for its seat (players talk to each other in real life), kept on the slider
           target = 60 + s.pcs[ctx.seat % s.pcs.length] + (ctx.seat >= s.pcs.length ? 12 : 0);
+          if (target > 78.5) target -= 12;
+          wait = n + 600 + Math.random() * 3000; // people take a moment to hear the room
         }
-        p += Math.sign(target - p) * Math.min(0.15, Math.abs(target - p));
+        if (n > wait) p += Math.sign(target - p) * Math.min(0.15, Math.abs(target - p));
         view.pitch = p;
         ctx.send({ p });
       },
@@ -197,10 +291,14 @@ export const BOTS: Record<string, (ctx: ViewCtx) => Bot> = {
   rune: (ctx) => {
     let did = '';
     const skill = 0.02 + Math.random() * 0.1;
-    const jit = (pts: [number, number][]) => pts.map(([x, y]) => [x + (Math.random() - 0.5) * skill, y + (Math.random() - 0.5) * skill] as [number, number]);
+    const jit = (pts: [number, number][]) => {
+      const k = skill * (0.4 + Math.random() * 1.8); // some strokes go better than others
+      return pts.map(([x, y]) => [x + (Math.random() - 0.5) * k, y + (Math.random() - 0.5) * k] as [number, number]);
+    };
     return {
       tick(_n, view) {
         const s = view.s;
+        if (s?.watch && s.bet < 0 && s.role !== 'attack' && s.role !== 'block' && Math.random() < 0.02) ctx.send({ bet: Math.random() < 0.5 ? s.watch.a : s.watch.b });
         if (!s || !s.mine) return;
         const key = s.ph + s.mine.ex + s.round;
         if (key === did) return;
@@ -223,12 +321,21 @@ export const BOTS: Record<string, (ctx: ViewCtx) => Bot> = {
     return {
       tick(_n, view) {
         const s = view.s;
-        if (!s || s.ph !== 'plan' || s.turn === last || !s.alive.includes(ctx.me)) return;
+        if (!s || s.ph !== 'plan' || s.turn === last || s.pos[ctx.me] === undefined) return;
         last = s.turn;
         const hexes = view.hexes as [number, number][];
         const cur = s.pos[ctx.me];
+        if (!s.alive.includes(ctx.me)) {
+          // ghost: crack near a living player
+          const live = s.alive.map((p: number) => s.pos[p]).filter((i: number) => s.hp[i] > 0);
+          const cr = live.length ? live[Math.floor(Math.random() * live.length)] : -1;
+          s.plan = { mv: -1, cr };
+          ctx.send({ cr });
+          return;
+        }
         const d = (a: [number, number], b: [number, number]) => (Math.abs(a[0] - b[0]) + Math.abs(a[0] + a[1] - b[0] - b[1]) + Math.abs(a[1] - b[1])) / 2;
-        const near = hexes.map((h, i) => i).filter((i) => s.hp[i] > 0 && d(hexes[i], hexes[cur]) <= 1);
+        const near0 = hexes.map((h, i) => i).filter((i) => s.hp[i] > 0 && d(hexes[i], hexes[cur]) <= 1);
+        const near = near0.filter((i) => s.hp[i] > 1).length && Math.random() < 0.8 ? near0.filter((i) => s.hp[i] > 1) : near0;
         const far = hexes.map((h, i) => i).filter((i) => s.hp[i] > 0 && d(hexes[i], hexes[cur]) <= 3 && d(hexes[i], hexes[cur]) >= 1);
         const mv = near[Math.floor(Math.random() * near.length)], cr = far[Math.floor(Math.random() * far.length)];
         s.plan = { mv, cr };
@@ -245,9 +352,11 @@ export const BOTS: Record<string, (ctx: ViewCtx) => Bot> = {
         if (!s || s.ph !== 'plant' || s.wave === lastWave) return;
         lastWave = s.wave;
         const sel: [number, number][] = [];
-        while (sel.length < 3) {
+        const beat = [2, 0, 1]; // the type that beats sun, leaf, rain
+        for (let tries = 0; sel.length < (s.cap ?? 3) && tries < 500; tries++) {
           const i = Math.floor(Math.random() * s.n * s.n);
-          if (s.own[i] !== ctx.me && !sel.some((p) => p[0] === i)) sel.push([i, Math.floor(Math.random() * 3)]);
+          if (s.own[i] === ctx.me || sel.some((p) => p[0] === i)) continue;
+          sel.push([i, s.own[i] >= 0 && Math.random() < 0.6 ? beat[s.kind[i]] : Math.floor(Math.random() * 3)]);
         }
         view.sel = sel;
         ctx.send({ sel });
@@ -256,7 +365,7 @@ export const BOTS: Record<string, (ctx: ViewCtx) => Bot> = {
   },
   pulse: (ctx) => {
     let holding = false;
-    const quitAt = 1500 + Math.random() * 7000;
+    let quitAt = 3000;
     let since = 0;
     return {
       tick(now, view) {
@@ -267,7 +376,11 @@ export const BOTS: Record<string, (ctx: ViewCtx) => Bot> = {
           ctx.send({ h: 1 });
         }
         if (s.ph === 'bid' && holding) {
-          if (!since) since = now;
+          if (!since) {
+            since = now;
+            const v = s.lots?.[s.lot]?.v ?? 5;
+            quitAt = Math.max(300, (300 + Math.random() * Math.max(1, v) * 450) * (0.5 + (s.heat ?? 100) / 200));
+          }
           if (now - since > quitAt) {
             holding = false;
             ctx.send({ h: 0 });

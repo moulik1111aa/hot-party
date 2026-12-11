@@ -1,14 +1,19 @@
 // Beat Thieves: a neon dance floor. Move one tile per beat, on the beat, to paint tiles your colour.
-// Miss the beat and your streak drops. Land on a rival on the beat to steal half their streak.
+// Miss the beat (or skip two) and your streak drops. A streak of 8 gives a wide brush that paints three tiles.
+// Land on a rival on the beat to steal half their streak and repaint their tile. The last 24 beats are Fever:
+// faster, everyone paints wide, and a steal takes the whole streak.
 
 import { TAU, bg, blob, clamp, glow, mix, rgba, rr, shade, text, vignette, type C2D } from '../render/draw.ts';
 import { rankByScore, type GameDef, type HostApi, type HostGame, type View, type ViewCtx, tieLine } from './api.ts';
 import { banner, playerById, pointer, scoreRow } from './kit.ts';
 
-const BEATS = 88, WINDOW = 150, LEAD = 2400;
+const BEATS = 128, WINDOW = 150, LEAD = 2400, WIDE = 8;
+/** Tempo changes: from beat k on, the period in ms. The last stage is Fever. */
+const TEMPO: [number, number][] = [[56, 470], [104, 400]];
+export const FEVER = 104;
 const DIRS: [number, number][] = [[0, -1], [1, 0], [0, 1], [-1, 0]];
 
-interface Snap { start: number; period: number; beats: number; n: number; tiles: number[]; pos: Record<number, number>; streak: Record<number, number>; best: Record<number, number>; beat: number; scores: Record<number, number> }
+interface Snap { start: number; period: number; beats: number; fever: number; wide: number; n: number; tiles: number[]; pos: Record<number, number>; streak: Record<number, number>; best: Record<number, number>; beat: number; scores: Record<number, number> }
 
 class BeatHost implements HostGame {
   private api!: HostApi;
@@ -23,6 +28,7 @@ class BeatHost implements HostGame {
   private period = 560;
   private resolved = -1;
   private finished = false;
+  private lastBeat = new Map<number, number>(); // the last beat each player tapped on time
 
   init(players: number[], _seed: number, api: HostApi): void {
     this.api = api;
@@ -35,6 +41,7 @@ class BeatHost implements HostGame {
       this.tiles[spots[i % spots.length]] = p;
       this.streak.set(p, 0);
       this.best.set(p, 0);
+      this.lastBeat.set(p, 0);
     });
     this.start = api.now() + LEAD;
   }
@@ -56,6 +63,7 @@ class BeatHost implements HostGame {
       this.streak.set(pid, 0);
       return;
     }
+    this.lastBeat.set(pid, Math.max(this.lastBeat.get(pid) ?? 0, k));
     if (k <= this.resolved) {
       // arrived after its beat was settled: apply on the spot
       this.move(pid, o.dir!, k);
@@ -65,29 +73,74 @@ class BeatHost implements HostGame {
     if (!q.has(pid)) q.set(pid, o.dir!);
   }
 
-  private move(pid: number, dir: number, k: number): void {
-    const n = this.n, from = this.pos.get(pid)!, x = from % n, y = (from / n) | 0;
-    const nx = x + DIRS[dir][0], ny = y + DIRS[dir][1];
-    if (nx < 0 || ny < 0 || nx >= n || ny >= n) return;
-    const to = ny * n + nx;
-    const victim = [...this.pos.entries()].find(([p, at]) => p !== pid && at === to)?.[0];
-    const st = (this.streak.get(pid) ?? 0) + 1;
+  /** The tile a step lands on, or -1 off the floor. */
+  private target(pid: number, dir: number): number {
+    const n = this.n, from = this.pos.get(pid)!, nx = (from % n) + DIRS[dir][0], ny = ((from / n) | 0) + DIRS[dir][1];
+    return nx < 0 || ny < 0 || nx >= n || ny >= n ? -1 : ny * n + nx;
+  }
+
+  /** Settle one beat's steps all at once, from where everyone stood, so tapping first gives no edge. */
+  private settle(q: Map<number, number>, k: number): void {
+    const plan = new Map<number, number>();
+    for (const [p, dir] of q) {
+      const to = this.target(p, dir);
+      if (to >= 0) plan.set(p, to);
+    }
+    // two dancers stepping onto one tile: the bigger streak takes it, the other is blocked (a tie blocks both)
+    const byTo = new Map<number, number[]>();
+    for (const [p, to] of plan) (byTo.get(to) ?? byTo.set(to, []).get(to)!).push(p);
+    for (const [, ps] of byTo) {
+      if (ps.length < 2) continue;
+      const top = Math.max(...ps.map((p) => this.streak.get(p) ?? 0)), win = ps.filter((p) => (this.streak.get(p) ?? 0) === top);
+      for (const p of ps) {
+        if (win.length === 1 && p === win[0]) continue;
+        plan.delete(p);
+        const st = (this.streak.get(p) ?? 0) + 1;
+        this.streak.set(p, st);
+        this.best.set(p, Math.max(this.best.get(p) ?? 0, st));
+        this.api.emit({ e: 'block', id: p, at: this.pos.get(p) });
+      }
+    }
+    // stepping onto someone who stays put robs them; someone who stepped away on the same beat dodged
+    for (const [p] of plan) this.move(p, q.get(p)!, k, plan);
+  }
+
+  private move(pid: number, dir: number, k: number, plan?: Map<number, number>): void {
+    const n = this.n, from = this.pos.get(pid)!;
+    const to = this.target(pid, dir);
+    if (to < 0) return;
+    const nx = to % n, ny = (to / n) | 0;
+    const victim = [...this.pos.entries()].find(([p, at]) => p !== pid && at === to && !plan?.has(p))?.[0];
+    const fever = k >= FEVER;
+    let st = (this.streak.get(pid) ?? 0) + 1;
     this.streak.set(pid, st);
-    this.best.set(pid, Math.max(this.best.get(pid) ?? 0, st));
     if (victim !== undefined) {
-      const vs = this.streak.get(victim) ?? 0, take = Math.ceil(vs / 2);
+      // in Fever a steal takes the whole streak
+      const vs = this.streak.get(victim) ?? 0, take = fever ? vs : Math.ceil(vs / 2);
       this.streak.set(victim, vs - take);
-      this.streak.set(pid, st + take);
+      st += take;
+      this.streak.set(pid, st);
       // the victim is knocked to a free tile next door, or stays put if boxed in
       const vx = to % n, vy = (to / n) | 0;
-      const free = DIRS.map(([dx, dy]) => [vx + dx, vy + dy]).filter(([a, b]) => a >= 0 && b >= 0 && a < n && b < n && ![...this.pos.values()].includes(b * n + a) && b * n + a !== from);
+      const taken = new Set([...this.pos.values(), ...(plan?.values() ?? [])]);
+      const free = DIRS.map(([dx, dy]) => [vx + dx, vy + dy]).filter(([a, b]) => a >= 0 && b >= 0 && a < n && b < n && !taken.has(b * n + a) && b * n + a !== from);
       const spot = free.length ? free[0][1] * n + free[0][0] : from;
       this.pos.set(victim, spot);
       this.api.emit({ e: 'steal', id: pid, from: victim, take, to: spot });
     }
+    this.best.set(pid, Math.max(this.best.get(pid) ?? 0, st));
     this.pos.set(pid, to);
     this.tiles[to] = pid;
-    this.api.emit({ e: 'step', id: pid, k, at: to });
+    // a wide brush also paints the two tiles beside the step
+    const wide = fever || st >= WIDE;
+    if (wide) {
+      const [px, py] = DIRS[(dir + 1) % 4];
+      for (const sgn of [-1, 1]) {
+        const ax = nx + px * sgn, ay = ny + py * sgn;
+        if (ax >= 0 && ay >= 0 && ax < n && ay < n) this.tiles[ay * n + ax] = pid;
+      }
+    }
+    this.api.emit({ e: 'step', id: pid, k, at: to, dir, wide: wide ? 1 : 0 });
   }
 
   tick(_dt: number, now: number): void {
@@ -95,27 +148,36 @@ class BeatHost implements HostGame {
     // settle each beat a moment after it, once on-time taps have arrived
     while (this.resolved + 1 < BEATS && now >= this.beatTime(this.resolved + 1) + WINDOW + 30) {
       const k = ++this.resolved, q = this.queued.get(k);
-      if (q) for (const [p, dir] of q) this.move(p, dir, k);
+      if (q) this.settle(q, k);
       this.queued.delete(k);
-      // the tempo picks up halfway
-      if (k === Math.floor(BEATS / 2)) {
-        const t = this.beatTime(k);
-        this.period = 470;
-        this.start = t - k * this.period;
-        this.api.emit({ e: 'faster' });
+      // standing still for two beats drops your streak
+      for (const p of this.players) {
+        if (k - (this.lastBeat.get(p) ?? 0) >= 2 && (this.streak.get(p) ?? 0) > 0) {
+          this.streak.set(p, 0);
+          this.api.emit({ e: 'miss', id: p });
+        }
+      }
+      // the tempo picks up, then Fever
+      const step = TEMPO.find(([at]) => at === k + 1);
+      if (step) {
+        const t = this.beatTime(k + 1);
+        this.period = step[1];
+        this.start = t - (k + 1) * this.period;
+        this.api.emit({ e: k + 1 === FEVER ? 'fever' : 'faster' });
       }
     }
     if (now > this.beatTime(BEATS) + 600) this.finished = true;
   }
 
+  /** Tiles owned, plus a quarter of your best streak (at most 10). */
   private scores(): Map<number, number> {
-    const m = new Map(this.players.map((p) => [p, Math.floor((this.best.get(p) ?? 0) / 2)]));
+    const m = new Map(this.players.map((p) => [p, Math.min(10, Math.floor((this.best.get(p) ?? 0) / 4))]));
     for (const o of this.tiles) if (o >= 0) m.set(o, (m.get(o) ?? 0) + 1);
     return m;
   }
 
   snapshot(): Snap {
-    return { start: this.start, period: this.period, beats: BEATS, n: this.n, tiles: this.tiles, pos: Object.fromEntries(this.pos), streak: Object.fromEntries(this.streak), best: Object.fromEntries(this.best), beat: this.resolved, scores: Object.fromEntries(this.scores()) };
+    return { start: this.start, period: this.period, beats: BEATS, fever: FEVER, wide: WIDE, n: this.n, tiles: this.tiles, pos: Object.fromEntries(this.pos), streak: Object.fromEntries(this.streak), best: Object.fromEntries(this.best), beat: this.resolved, scores: Object.fromEntries(this.scores()) };
   }
 
   done() {
@@ -188,12 +250,19 @@ class BeatView implements View {
   }
 
   ev(d: unknown): void {
-    const e = d as { e: string; id: number; from: number; take: number; at: number; to: number };
+    const e = d as { e: string; id: number; from: number; take: number; at: number; to: number; dir: number; wide: number };
     const g = this.geo, n = this.s?.n ?? 7;
     const xy = (i: number) => [g.x0 + ((i % n) + 0.5) * g.cell, g.y0 + (((i / n) | 0) + 0.5) * g.cell];
     if (e.e === 'step') {
       this.hopAt.set(e.id, this.t);
       this.paintAt.set(e.at, this.t);
+      if (e.wide) {
+        const [px, py] = DIRS[(e.dir + 1) % 4], x = e.at % n, y = (e.at / n) | 0;
+        for (const sgn of [-1, 1]) {
+          const ax = x + px * sgn, ay = y + py * sgn;
+          if (ax >= 0 && ay >= 0 && ax < n && ay < n) this.paintAt.set(ay * n + ax, this.t);
+        }
+      }
       if (e.id === this.ctx.me) {
         const [x, y] = xy(e.at);
         this.ctx.fx.burst(x, y, playerById(this.ctx, e.id).color, 8, 120);
@@ -205,12 +274,25 @@ class BeatView implements View {
       if (e.id === this.ctx.me || e.from === this.ctx.me) {
         this.ctx.sound.hit();
         this.ctx.fx.shake(6);
-        this.bannerText = e.id === this.ctx.me ? `Stole ${e.take}!` : 'Robbed!';
+        this.bannerText = e.id === this.ctx.me ? `Stole ×${e.take}!` : `Robbed of ×${e.take}!`;
         this.bannerAt = this.t;
       }
+    } else if (e.e === 'block') {
+      this.hopAt.set(e.id, this.t);
+      if (e.id === this.ctx.me) {
+        this.bannerText = 'Blocked: bigger streak wins';
+        this.bannerAt = this.t;
+        this.ctx.fx.shake(3);
+      }
     } else if (e.e === 'miss' && e.id === this.ctx.me) {
-      this.bannerText = 'Off beat';
+      this.bannerText = 'Streak lost';
       this.bannerAt = this.t;
+    } else if (e.e === 'fever') {
+      this.bannerText = 'FEVER! Everyone paints wide';
+      this.bannerAt = this.t;
+      this.ctx.fx.flash('#FFD23F', 0.45);
+      this.ctx.fx.shake(8);
+      this.ctx.sound.win();
     } else if (e.e === 'faster') {
       this.bannerText = 'Faster!';
       this.bannerAt = this.t;
@@ -223,7 +305,8 @@ class BeatView implements View {
     const ctx = this.ctx, s = this.s;
     const now = ctx.clock();
     const ph = s ? (((now - s.start) / s.period) % 1 + 1) % 1 : 0, pulse = s && now >= s.start - 50 ? Math.pow(1 - ph, 3) : 0;
-    bg(c, w, h, shade('#5a1a7a', pulse * 0.15), '#200a3a', '#07021a');
+    const fever = !!s && s.beat + 1 >= s.fever;
+    bg(c, w, h, shade(fever ? '#8a1a4a' : '#5a1a7a', pulse * (fever ? 0.3 : 0.15)), fever ? '#3a0a2a' : '#200a3a', '#07021a');
     if (!s) return;
     // schedule beat sounds a little ahead on the audio clock
     const next = Math.ceil((now - s.start) / s.period);
@@ -268,6 +351,18 @@ class BeatView implements View {
       this.shown.set(p.id, sh);
       const hop = this.hopAt.has(p.id) ? Math.max(0, Math.sin(clamp((t - this.hopAt.get(p.id)!) / 0.18, 0, 1) * Math.PI)) : 0;
       if (p.id === ctx.me) glow(c, sh[0], sh[1], cell, p.color, 0.6);
+      const stw = s.streak[p.id] ?? 0;
+      if (stw >= s.wide || fever) {
+        // wide brush: a bar under the dancer, and a crown of light if it came from a streak
+        c.save();
+        c.strokeStyle = rgba(p.color, 0.6 + 0.4 * pulse);
+        c.lineWidth = 3;
+        c.beginPath();
+        c.ellipse(sh[0], sh[1] + cell * 0.3, cell * 0.85, cell * 0.16, 0, 0, TAU);
+        c.stroke();
+        c.restore();
+        if (stw >= s.wide) glow(c, sh[0], sh[1], cell * 0.9, '#FFD23F', 0.35 + 0.3 * pulse);
+      }
       blob(c, sh[0], sh[1] - hop * cell * 0.3 - cell * 0.05, cell * 0.36, p.color, t, { seed: p.id, squash: -0.12 * pulse + hop * 0.1, mouth: (s.streak[p.id] ?? 0) > 4 ? 'o' : 'smile' });
       const st = s.streak[p.id] ?? 0;
       if (st > 1) text(c, `×${st}`, sh[0], sh[1] - cell * 0.62, 12, '#fff', { weight: 700, shadow: true });
@@ -276,8 +371,9 @@ class BeatView implements View {
     // beat ring and my streak
     const my = s.streak[ctx.me] ?? 0, me = playerById(ctx, ctx.me);
     const left = Math.max(0, s.beats - 1 - s.beat);
-    text(c, now < s.start ? 'Get ready…' : `Streak ×${my}`, w / 2, 34, 22, '#fff', { weight: 700, shadow: true });
-    text(c, `${left} beats left`, w / 2, 58, 12, 'rgba(255,255,255,.6)');
+    text(c, now < s.start ? 'Get ready…' : my >= s.wide && !fever ? `Streak ×${my}  WIDE` : `Streak ×${my}`, w / 2, 34, 22, my >= s.wide ? '#FFD23F' : '#fff', { weight: 700, shadow: true });
+    const toFever = s.fever - 1 - s.beat;
+    text(c, fever ? `FEVER: steals take it all · ${left} beats left` : toFever <= 16 ? `Fever in ${toFever}` : `${left} beats left · ×${s.wide} = wide brush`, w / 2, 58, 12, fever || toFever <= 16 ? '#FFD23F' : 'rgba(255,255,255,.6)', { weight: fever ? 700 : 400 });
 
     // the pad
     const pcx = w / 2, pcy = this.geo.pad;
@@ -320,8 +416,8 @@ export const beatThieves: GameDef = {
   min: 3,
   max: 6,
   kind: 'Rhythm',
-  blurb: 'Move on the beat to paint the floor. Land on a rival to steal their streak.',
-  how: ['Tap an arrow or swipe exactly on the beat', 'Each step on the beat paints a tile and grows your streak', 'Land on a rival to steal half their streak'],
+  blurb: 'Dance on the beat to paint the floor. Big streaks paint wide, so rob them.',
+  how: ['Tap an arrow or swipe on the beat to step and paint', 'A ×8 streak paints three tiles wide. Stop or miss: it drops', 'Land on a rival to steal half their streak. Fever at the end!'],
   accent: '#F15BB5',
   host: () => new BeatHost(),
   view: () => new BeatView(),

@@ -9,7 +9,9 @@ const hash = (i: number) => {
   const x = Math.sin(i * 127.1 + 311.7) * 43758.5453;
   return x - Math.floor(x);
 };
-const CAST_MS = 4500, BLOCK_MS = 4500, CLASH_MS = 2000, HEARTS = 3, MAX_EX = 6, N = 32;
+const CAST_MS = 4000, BLOCK_MS = 4000, CLASH_MS = 2100, HEARTS = 3, N = 32;
+/** A near-perfect cast hits for two; a near-perfect block that beats the cast reflects one heart back. */
+const CRIT = 0.85, REFLECT = 0.8;
 type Pt = [number, number];
 
 // Rune shapes, drawn in a unit square.
@@ -79,8 +81,8 @@ export function likeness(a: Pt[], b: Pt[]): number {
 }
 export const mirror = (pts: Pt[]): Pt[] => pts.map(([x, y]) => [1 - x, y] as Pt);
 
-interface Match { a: number; b: number; hearts: Record<number, number>; atk: number; rune: number; stroke: Pt[]; trace: Pt[]; acc: number; blk: number; ex: number; total: Record<number, number>; winner: number; last: { hit: number; acc: number; blk: number; atk: number } | null }
-interface Snap { ph: 'cast' | 'block' | 'clash'; ends: number; round: number; mine: Omit<Match, 'trace'> | null; watch: Omit<Match, 'trace' | 'stroke'> | null; role: 'attack' | 'block' | 'watch' | 'wait' | 'out'; bracket: { a: number; b: number; w: number }[] }
+interface Match { a: number; b: number; max: number; maxEx: number; hearts: Record<number, number>; atk: number; rune: number; stroke: Pt[]; trace: Pt[]; acc: number; blk: number; ex: number; total: Record<number, number>; winner: number; last: { hit: number; acc: number; blk: number; atk: number; dmg: number; ref: number } | null }
+interface Snap { ph: 'cast' | 'block' | 'clash'; ends: number; round: number; mine: Omit<Match, 'trace'> | null; watch: Omit<Match, 'trace' | 'stroke'> | null; role: 'attack' | 'block' | 'watch' | 'wait' | 'out'; bracket: { a: number; b: number; w: number }[]; bet: number; ins: number }
 
 class RuneHost implements HostGame {
   private api!: HostApi;
@@ -92,6 +94,8 @@ class RuneHost implements HostGame {
   private ends = 0;
   private outAt = new Map<number, number>(); // player -> round they lost
   private champion = -1;
+  private bets = new Map<string, Map<number, number>>(); // match key -> watcher -> who they backed
+  private insight = new Map<number, number>(); // right calls made while watching
 
   init(players: number[], seed: number, api: HostApi): void {
     this.api = api;
@@ -103,20 +107,37 @@ class RuneHost implements HostGame {
 
   private pair(left: number[]): void {
     this.matches = [];
+    // early rounds of a big bracket are short (2 hearts); the final always gets full hearts
+    const final = left.length <= 2, solo = this.players.length === 2, max = solo ? HEARTS + 1 : final || this.players.length <= 3 ? HEARTS : 2;
     for (let i = 0; i + 1 < left.length; i += 2) {
       const a = left[i], b = left[i + 1];
-      this.matches.push({ a, b, hearts: { [a]: HEARTS, [b]: HEARTS }, atk: a, rune: Math.floor(this.r() * RUNES.length), stroke: [], trace: [], acc: 0, blk: 0, ex: 0, total: { [a]: 0, [b]: 0 }, winner: -1, last: null });
+      this.matches.push({ a, b, max, maxEx: solo ? 8 : final ? 6 : 4, hearts: { [a]: max, [b]: max }, atk: a, rune: Math.floor(this.r() * RUNES.length), stroke: [], trace: [], acc: 0, blk: 0, ex: 0, total: { [a]: 0, [b]: 0 }, winner: -1, last: null });
     }
     if (left.length % 2) this.bye = left[left.length - 1];
     else this.bye = -1;
   }
   private bye = -1;
 
+  private watched(pid: number): Match | undefined {
+    const m = this.matchOf(pid);
+    if (m && m.winner < 0) return undefined;
+    return this.matches.find((x) => x.winner < 0 && x !== m);
+  }
   private matchOf(pid: number): Match | undefined {
     return this.matches.find((m) => m.a === pid || m.b === pid);
   }
 
   input(pid: number, d: unknown): void {
+    const bet = (d as { bet?: unknown })?.bet;
+    if (typeof bet === 'number') {
+      // anyone not duelling backs one side of the duel they watch, once per duel
+      const w = this.watched(pid);
+      if (!w || (bet !== w.a && bet !== w.b)) return;
+      const k = `${w.a}-${w.b}`, book = this.bets.get(k) ?? new Map<number, number>();
+      if (!book.has(pid)) book.set(pid, bet);
+      this.bets.set(k, book);
+      return;
+    }
     const pts = (d as { stroke?: unknown })?.stroke;
     if (!Array.isArray(pts)) return;
     const stroke = pts.slice(0, 80).filter((p): p is Pt => Array.isArray(p) && typeof p[0] === 'number' && typeof p[1] === 'number').map(([x, y]) => [clamp(x, 0, 1), clamp(y, 0, 1)] as Pt);
@@ -143,12 +164,15 @@ class RuneHost implements HostGame {
         const def = m.atk === m.a ? m.b : m.a;
         m.blk = m.stroke.length > 1 ? likeness(m.trace, mirror(m.stroke)) : 1;
         const hit = m.acc >= 0.4 && m.blk < m.acc ? 1 : 0;
-        if (hit) m.hearts[def] = Math.max(0, m.hearts[def] - 1);
+        const dmg = hit ? (m.acc >= CRIT ? 2 : 1) : 0;
+        const ref = !hit && m.stroke.length > 1 && m.blk >= REFLECT && m.blk >= m.acc + 0.08 ? 1 : 0;
+        if (dmg) m.hearts[def] = Math.max(0, m.hearts[def] - dmg);
+        if (ref) m.hearts[m.atk] = Math.max(0, m.hearts[m.atk] - 1);
         m.total[m.atk] += m.acc;
         m.total[def] += m.blk;
-        m.last = { hit, acc: m.acc, blk: m.blk, atk: m.atk };
+        m.last = { hit, acc: m.acc, blk: m.blk, atk: m.atk, dmg, ref };
         m.ex++;
-        this.api.emit({ e: 'clash', a: m.a, b: m.b, atk: m.atk, hit, acc: Math.round(m.acc * 100), blk: Math.round(m.blk * 100) });
+        this.api.emit({ e: 'clash', a: m.a, b: m.b, atk: m.atk, hit, dmg, ref, acc: Math.round(m.acc * 100), blk: Math.round(m.blk * 100) });
       }
       this.ph = 'clash';
       this.ends = now + CLASH_MS;
@@ -156,10 +180,11 @@ class RuneHost implements HostGame {
       for (const m of live) {
         const out = [m.a, m.b].find((p) => m.hearts[p] <= 0);
         if (out !== undefined) m.winner = out === m.a ? m.b : m.a;
-        else if (m.ex >= MAX_EX) m.winner = m.hearts[m.a] !== m.hearts[m.b] ? (m.hearts[m.a] > m.hearts[m.b] ? m.a : m.b) : m.total[m.a] >= m.total[m.b] ? m.a : m.b;
+        else if (m.ex >= m.maxEx) m.winner = m.hearts[m.a] !== m.hearts[m.b] ? (m.hearts[m.a] > m.hearts[m.b] ? m.a : m.b) : m.total[m.a] >= m.total[m.b] ? m.a : m.b;
         if (m.winner >= 0) {
           const loser = m.winner === m.a ? m.b : m.a;
           this.outAt.set(loser, this.round);
+          for (const [p, pick] of this.bets.get(`${m.a}-${m.b}`) ?? []) if (pick === m.winner) this.insight.set(p, (this.insight.get(p) ?? 0) + 1);
           this.api.emit({ e: 'won', id: m.winner, over: loser });
           continue;
         }
@@ -193,12 +218,17 @@ class RuneHost implements HostGame {
     else if (m || pid === this.bye) role = 'wait';
     // the defender sees the attacker's stroke only once casting is over
     const mine = m ? { ...m, trace: undefined, stroke: this.ph !== 'cast' || m.atk === pid ? m.stroke : [] } : null;
-    return { ph: this.ph, ends: this.ends, round: this.round, mine: mine as Snap['mine'], watch: live && live !== m ? (strip(live) as Snap['watch']) : null, role, bracket: this.matches.map((x) => ({ a: x.a, b: x.b, w: x.winner })) };
+    const w = this.watched(pid);
+    return {
+      ph: this.ph, ends: this.ends, round: this.round, mine: mine as Snap['mine'], watch: live && live !== m ? (strip(live) as Snap['watch']) : null, role, bracket: this.matches.map((x) => ({ a: x.a, b: x.b, w: x.winner })),
+      bet: w ? this.bets.get(`${w.a}-${w.b}`)?.get(pid) ?? -1 : -1, ins: this.insight.get(pid) ?? 0,
+    };
   }
 
   done() {
     if (this.champion < 0) return null;
-    const score = new Map(this.players.map((p) => [p, p === this.champion ? 100 : (this.outAt.get(p) ?? 0)]));
+    // later knockout ranks higher; among players out in the same round, right calls from the stands break the tie
+    const score = new Map(this.players.map((p) => [p, p === this.champion ? 1000 : (this.outAt.get(p) ?? 0) * 10 + (this.insight.get(p) ?? 0)]));
     const pts = [10, 7, 5, 3, 2, 1];
     const sorted = [...score.entries()].sort((a, b) => b[1] - a[1]);
     const ranks: Rank[] = [];
@@ -230,16 +260,25 @@ class RuneView implements View {
   private inked: Pt[] = []; // last finished stroke this phase
   private pad = { x: 0, y: 0, s: 1 };
   private lastPh = '';
-  private clash: { at: number; hit: number; atk: number; acc: number; blk: number; mine: boolean } | null = null;
+  private clash: { at: number; hit: number; atk: number; acc: number; blk: number; dmg: number; ref: number; mine: boolean } | null = null;
   private bannerAt = -9;
   private bannerText = '';
   private shown = new Map<number, number>(); // displayed hearts
+  private hgt = 720;
 
   mount(canvas: HTMLCanvasElement, ctx: ViewCtx): void {
     this.ctx = ctx;
     const local = (x: number, y: number): Pt => [(x - this.pad.x) / this.pad.s, (y - this.pad.y) / this.pad.s];
     this.off = pointer(canvas, {
       down: (x, y) => {
+        const s = this.s;
+        if (s && s.watch && s.role !== 'attack' && s.role !== 'block' && s.bet < 0) {
+          // from the stands: tap a duelist to back them
+          ctx.send({ bet: y < this.hgt / 2 ? s.watch.a : s.watch.b });
+          ctx.sound.tap();
+          ctx.sound.buzz(15);
+          return;
+        }
         if (!this.canDraw()) return;
         this.drawing = [local(x, y)];
       },
@@ -292,14 +331,20 @@ class RuneView implements View {
   }
 
   ev(d: unknown): void {
-    const e = d as { e: string; a: number; b: number; atk: number; hit: number; acc: number; blk: number; id: number; over: number; round: number };
+    const e = d as { e: string; a: number; b: number; atk: number; hit: number; dmg: number; ref: number; acc: number; blk: number; id: number; over: number; round: number };
     const me = this.ctx.me;
     if (e.e === 'clash' && (e.a === me || e.b === me || (this.s?.watch && this.s.watch.a === e.a))) {
-      this.clash = { at: this.t, hit: e.hit, atk: e.atk, acc: e.acc, blk: e.blk, mine: e.a === me || e.b === me };
+      this.clash = { at: this.t, hit: e.hit, atk: e.atk, acc: e.acc, blk: e.blk, dmg: e.dmg ?? e.hit, ref: e.ref ?? 0, mine: e.a === me || e.b === me };
       setTimeout(() => {
-        if (e.hit) {
+        if (e.ref) {
+          this.ctx.sound.bounce(2.2);
           this.ctx.sound.hit();
-          this.ctx.fx.shake(e.atk === me ? 4 : 10);
+          this.ctx.fx.shake(e.atk === me ? 10 : 4);
+          if (e.atk === me) this.ctx.fx.flash('#4CC9F0', 0.35);
+        } else if (e.hit) {
+          this.ctx.sound.hit();
+          if (e.dmg > 1) this.ctx.sound.hit();
+          this.ctx.fx.shake(e.atk === me ? 4 : e.dmg > 1 ? 16 : 10);
           if (e.atk !== me && (e.a === me || e.b === me)) this.ctx.fx.flash('#FF4D6D', 0.35);
         } else {
           this.ctx.sound.bounce(1.5);
@@ -319,6 +364,7 @@ class RuneView implements View {
 
   frame(c: C2D, w: number, h: number, t: number, dt: number): void {
     this.t = t;
+    this.hgt = h;
     const ctx = this.ctx, s = this.s;
     bg(c, w, h, '#3a1a6e', '#1a0b3a', '#07031a');
     stars(c, w, h, 40, t, 7);
@@ -336,9 +382,17 @@ class RuneView implements View {
       this.shown.set(p.id, mix(sh, hearts, 1 - Math.exp(-6 * dt)));
       const isAtk = m.atk === p.id && m.winner < 0;
       if (isAtk) glow(c, w / 2, y, 70, RUNES[m.rune].col, 0.6 + 0.2 * Math.sin(t * 5));
+      if (s.bet === p.id && !meIn) {
+        // my pick from the stands
+        c.strokeStyle = '#FFD23F';
+        c.lineWidth = 3;
+        c.beginPath();
+        c.arc(w / 2, y, 36 + Math.sin(t * 4) * 2, 0, TAU);
+        c.stroke();
+      }
       blob(c, w / 2, y, 26, p.color, t, { seed: p.id, ly: flip ? -0.6 : 0.6, mouth: isAtk ? 'smile' : 'flat' });
       text(c, p.id === ctx.me ? 'You' : p.name, w / 2, y + (flip ? -42 : 42), 14, '#fff', { weight: 700, shadow: true });
-      for (let i = 0; i < HEARTS; i++) {
+      for (let i = 0; i < (m.max ?? HEARTS); i++) {
         const hx = w / 2 + 52 + i * 22, full = i < hearts;
         c.save();
         c.globalAlpha = full ? 1 : 0.25;
@@ -465,7 +519,7 @@ class RuneView implements View {
         ghost(rune.pts, 0.18 + 0.06 * Math.sin(t * 4), rune.col, 14);
         line = `Draw ${rune.name} in one stroke`;
       } else if (s.role === 'block') line = `${tp.name} is casting…`;
-      else line = s.role === 'out' ? 'You are out. Watching a duel' : s.role === 'wait' ? 'Waiting for the other duels' : 'Watching a duel';
+      else line = s.bet < 0 ? 'Tap a duelist to back them' : s.role === 'out' ? 'You are out. Watching a duel' : s.role === 'wait' ? 'Waiting for the other duels' : 'Watching a duel';
     } else if (s.ph === 'block') {
       const stroke = s.mine?.stroke ?? [];
       if (s.role === 'block') {
@@ -498,13 +552,13 @@ class RuneView implements View {
       if (cast.length > 1) ink(cast, rune.col, clamp((t - this.clash.at) / 0.5, 0, 1));
       const rk = clamp((t - this.clash.at - 0.55) / 0.35, 0, 1);
       if (rk > 0) {
-        const word = this.clash.hit ? 'HIT!' : 'BLOCKED', col = this.clash.hit ? '#FF4D6D' : '#4CC9F0';
+        const cl = this.clash, word = cl.ref ? 'REFLECTED!' : cl.dmg > 1 ? 'CRITICAL!' : cl.hit ? 'HIT!' : 'BLOCKED', col = cl.ref ? '#00F5D4' : cl.hit ? '#FF4D6D' : '#4CC9F0';
         c.save();
         c.translate(w / 2, h / 2);
         const sc2 = 0.6 + 0.4 * easeBack(rk);
         c.scale(sc2, sc2);
         glow(c, 0, 0, 120, col, 0.35 * rk);
-        text(c, word, 0, 0, 52, col, { weight: 700, shadow: true, alpha: rk });
+        text(c, word, 0, 0, word.length > 8 ? 42 : 52, col, { weight: 700, shadow: true, alpha: rk, max: w - 30 });
         c.restore();
         // the two scores as meters under the word
         const bw = Math.min(220, w - 120), bx = (w - bw) / 2;
@@ -529,6 +583,7 @@ class RuneView implements View {
     text(c, line, w / 2, py - 18, 15, '#fff', { weight: 600, shadow: true });
     if (s.ph !== 'clash') timeBar(c, w, (s.ends - now) / (s.ph === 'cast' ? CAST_MS : BLOCK_MS), rune.col, h / 2 + ps / 2 + 14);
     text(c, `Round ${s.round + 1}`, 14, 20, 12, 'rgba(255,255,255,.6)', { align: 'left' });
+    if (!meIn && (s.ins > 0 || s.bet >= 0)) text(c, `Right calls ${s.ins}`, w - 14, 20, 12, '#FFD23F', { align: 'right', weight: 600 });
     vignette(c, w, h, 0.45);
     banner(c, w, h, this.bannerText, (t - this.bannerAt) / 1.3, '#fff', 38);
   }
@@ -540,8 +595,8 @@ export const runeDuel: GameDef = {
   min: 2,
   max: 8,
   kind: 'Duel',
-  blurb: 'Draw runes to attack. Trace the mirrored spell to block. Knockout bracket.',
-  how: ['Attacker: draw the rune shown, in one stroke', 'Defender: trace the incoming spell to block it', 'Lose three hearts and you are out of the bracket'],
+  blurb: 'Draw runes to attack, trace the mirrored spell to block. Knockout bracket.',
+  how: ['Attack: draw the rune shown in one stroke. Near-perfect hits for 2', 'Block: trace their spell mirrored. Trace it better to reflect', 'Out of hearts? Back a duelist from the stands for tiebreaks'],
   accent: '#9B5DE5',
   host: () => new RuneHost(),
   view: () => new RuneView(),
