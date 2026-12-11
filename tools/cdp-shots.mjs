@@ -57,7 +57,7 @@ const cdp = (method, params = {}) => new Promise((ok, no) => {
 });
 const run = async (expr) => {
   const r = await cdp('Runtime.evaluate', { expression: expr, awaitPromise: true, returnByValue: true });
-  if (r.exceptionDetails) throw new Error(`${expr.slice(0, 60)}: ${r.exceptionDetails.exception?.description ?? r.exceptionDetails.text}`);
+  if (r.exceptionDetails) throw new Error(`${expr.slice(0, 60)}: ${r.exceptionDetails.exception?.description ?? r.exceptionDetails.text}\n${logs.join("\n")}`);
   return r.result.value;
 };
 const shot = async (name, full = false) => {
@@ -84,7 +84,16 @@ await cdp('Page.enable');
 await cdp('Emulation.setDeviceMetricsOverride', { width: W, height: H, deviceScaleFactor: DPR, mobile: true });
 await cdp('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 5 });
 await cdp('Page.navigate', { url: `http://127.0.0.1:${port}/#shot` });
-await sleep(3500); // the page first asks for /hub.json, then shows the landing page
+// the page first asks for /hub.json, then shows the landing page
+for (let i = 0; i < 60; i++) {
+  await sleep(250);
+  if (await run('typeof hot !== "undefined"').catch(() => false)) break;
+  if (i === 59) {
+    console.log(await run('location.href + " " + document.body.innerHTML.slice(0, 300)').catch((e) => String(e)), logs);
+    throw new Error('the app did not start');
+  }
+}
+await sleep(800);
 const report = { fps: {} };
 
 await shot('01-landing');
