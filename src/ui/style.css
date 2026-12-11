@@ -232,3 +232,10 @@ h3 { font-size: 15px; font-weight: 600; color: var(--soft); text-transform: uppe
 .chk .dot.bad { background: #ff4d6d; box-shadow: 0 0 8px #ff4d6d; }
 .check details summary { cursor: pointer; margin-top: 2px; }
 .check details p { white-space: pre-line; margin-top: 6px; }
+
+/* waiting for the next game */
+.radar { position: relative; display: grid; place-items: center; width: 150px; height: 150px; margin: 0 auto; }
+.radar::before, .radar::after { content: ''; position: absolute; inset: 0; border-radius: 50%; border: 2px solid var(--a); opacity: 0; animation: radar 2.4s ease-out infinite; }
+.radar::after { animation-delay: 1.2s; }
+@keyframes radar { from { transform: scale(0.55); opacity: 0.8; } to { transform: scale(1.25); opacity: 0; } }
+.kind-chip { display: inline-block; margin-top: 10px; padding: 5px 12px; border-radius: 99px; background: rgba(0, 0, 0, 0.3); color: var(--a); font-weight: 600; font-size: 14px; }

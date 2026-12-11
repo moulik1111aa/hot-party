@@ -1029,10 +1029,18 @@ export class App {
     this.show(
       h(
         'div',
-        { class: 'center stagger' },
-        h('div', {}, avatar(g?.accent ?? '#4CC9F0', 90, 3, 'o')),
-        h('h2', { style: { marginTop: '12px' } }, g ? `${g.name} is on` : 'A game is on'),
+        { class: 'center stagger', '--a': g?.accent ?? '#4CC9F0' },
+        h('div', { class: 'radar' }, avatar(g?.accent ?? '#4CC9F0', 90, 3, 'o')),
+        g ? h('div', { class: 'kind-chip' }, g.kind) : null,
+        h('h2', { style: { marginTop: '10px' } }, g ? `${g.name} is on` : 'A game is on'),
         h('p', { class: 'sub', style: { marginTop: '8px', maxWidth: '300px' } }, "You're in the room. You'll play in the next game."),
+        this.started && this.st
+          ? h('div', { class: 'players', style: { justifyContent: 'center', marginTop: '18px', maxWidth: '340px' } },
+              ...this.started.players.map((id, i) => {
+                const p = this.st!.players.find((x) => x.id === id);
+                return p ? h('div', { class: 'pl', '--c': COLORS[p.color] }, avatar(COLORS[p.color], 30, i), p.name) : null;
+              }))
+          : null,
       ),
       'waiting',
     );
