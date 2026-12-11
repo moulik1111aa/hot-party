@@ -20,9 +20,10 @@ export function addBots(hub: LocalHub, n: number): () => void {
   for (let i = 0; i < n; i++) {
     const b: (typeof bots)[number] = { client: null as unknown as RoomClient, view: null, bot: null };
     b.client = new RoomClient(() => hub.client(), NAMES[i % NAMES.length], {
-      start: (game, seed, _at, players) => {
+      start: (game, seed, _at, players, round) => {
         const def = GAMES[game], st = b.client.state;
         if (!def || !st || !players.includes(b.client.you)) return;
+        b.client.ready(round);
         const ctx: ViewCtx = {
           me: b.client.you,
           players: players.map((id) => {

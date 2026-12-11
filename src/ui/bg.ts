@@ -146,10 +146,10 @@ export class Backdrop {
       // seven big cut shapes drifting up slowly, each morphing into the next form every few seconds
       const a = flat(this.accent), cols = [a, ...ACC.filter((x) => x !== a)];
       for (let i = 0; i < 7; i++) {
-        const sp = 0.012 + hash(i) * 0.012, r = Math.min(24 + hash(i + 9) * 30, w * 0.075);
+        const sp = 0.012 + hash(i) * 0.012, r = Math.min(24 + hash(i + 9) * 30, w * 0.055);
         const y = h + 90 - (((t * sp + hash(i + 3)) % 1) * (h + 180));
         // the shapes keep to the two side margins, so they never sit behind the logo or a line of text
-        const side = i % 2 === 0 ? 0.02 + 0.12 * hash(i + 5) : 0.86 + 0.12 * hash(i + 5);
+        const side = i % 2 === 0 ? 0.01 + 0.06 * hash(i + 5) : 0.93 + 0.06 * hash(i + 5);
         const x = w * side + Math.sin(t * 0.25 + i) * 10;
         const kind = i + t * 0.22 + hash(i + 11) * 5;
         c.save();
