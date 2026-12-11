@@ -721,7 +721,7 @@ export class App {
             'div',
             {},
             h('p', { class: 'sub' }, h('span', { class: 'num' }, '1'), 'Scan to join Wi-Fi'),
-            h('p', { class: 'big', style: { marginTop: '6px' } }, info.ssid),
+            h('p', { class: info.ssid.length > 12 ? 'big long' : 'big', style: { marginTop: '6px' } }, info.ssid),
             h('p', { class: 'small mono', style: { marginTop: '2px' } }, `Password ${info.pass ?? ''}`),
           ),
         ),
