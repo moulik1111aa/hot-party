@@ -2,7 +2,7 @@
 // only fog around them and the glowing arrows their navigator drops, three at a time. No talking!
 // First runner to the treasure wins the round for their team. The navigator changes every round.
 
-import { TAU, bg, blob, clamp, gem, glow, mix, rgba, rr, text, vignette, type C2D } from '../render/draw.ts';
+import { TAU, bg, blob, clamp, gem, glow, hash, mix, rgba, rr, text, vignette, type C2D } from '../render/draw.ts';
 import { rng, type GameDef, type HostApi, type HostGame, type Rank, type View, type ViewCtx } from './api.ts';
 import { banner, playerById, pointer, scoreRow, timeBar } from './kit.ts';
 
@@ -319,13 +319,21 @@ class WhisperView implements View {
     this.w = w;
     this.h = h;
     const { ctx } = this, s = this.s, m = this.m;
-    bg(c, w, h, '#2b5876', '#1b3550', '#0b1626');
+    bg(c, w, h, '#24506d', '#16304a', '#081220');
+    // slow dust in the air
+    for (let k = 0; k < 26; k++) {
+      const x = (hash(k) * w + t * (6 + hash(k + 9) * 10)) % w, y = (hash(k + 3) * h - t * (4 + hash(k + 5) * 8) + h * 4) % h;
+      c.fillStyle = `rgba(190,230,255,${0.08 + 0.12 * hash(k + 7)})`;
+      c.beginPath();
+      c.arc(x, y, 1 + hash(k + 1) * 1.6, 0, TAU);
+      c.fill();
+    }
     if (!s || !m) return;
     const now = ctx.clock(), nav = this.isNav(), reveal = s.ph !== 'play';
     // geometry: the navigator sees the whole maze; a runner sees a close-up that follows them
     let cs: number, ox: number, oy: number;
     if (nav || reveal) {
-      cs = Math.min((w - 24) / COLS, (h - 250) / ROWS);
+      cs = Math.min((w - 48) / COLS, (h - 250) / ROWS);
       ox = (w - cs * COLS) / 2;
       oy = 120;
     } else {
@@ -346,42 +354,103 @@ class WhisperView implements View {
       c.rect(0, 96, w, h - 96 - 190);
       c.clip();
     }
-    // floor
+    // the navigator's map sits in a carved frame
+    if (nav || reveal) {
+      const fw = cs * COLS, fh = cs * ROWS, pad = 10;
+      c.save();
+      c.shadowColor = 'rgba(0,0,0,.5)';
+      c.shadowBlur = 24;
+      c.shadowOffsetY = 8;
+      rr(c, ox - pad, oy - pad, fw + pad * 2, fh + pad * 2, 14);
+      c.fillStyle = '#10283c';
+      c.fill();
+      c.restore();
+      rr(c, ox - pad, oy - pad, fw + pad * 2, fh + pad * 2, 14);
+      c.strokeStyle = 'rgba(255,210,63,.55)';
+      c.lineWidth = 2;
+      c.stroke();
+      rr(c, ox - pad + 4, oy - pad + 4, fw + pad * 2 - 8, fh + pad * 2 - 8, 11);
+      c.strokeStyle = 'rgba(255,210,63,.2)';
+      c.lineWidth = 1;
+      c.stroke();
+      for (const [cx, cy] of [[ox - pad, oy - pad], [ox + fw + pad, oy - pad], [ox - pad, oy + fh + pad], [ox + fw + pad, oy + fh + pad]]) {
+        c.save();
+        c.translate(cx, cy);
+        c.rotate(Math.PI / 4);
+        c.fillStyle = '#FFD23F';
+        c.fillRect(-5, -5, 10, 10);
+        c.restore();
+      }
+    }
+    // floor: bevelled stone tiles, a little moss here and there
     for (let y = 0; y < ROWS; y++)
       for (let x = 0; x < COLS; x++) {
         const v = visible(x, y), mem = this.seenCells.has(at(x, y));
         if (!v && !mem) continue;
+        const x0 = ox + x * cs, y0 = oy + y * cs, hv = hash(x * 31 + y * 17);
         c.fillStyle = v ? ((x + y) % 2 ? '#2f6f8f' : '#2a6584') : 'rgba(42,101,132,.35)';
-        c.fillRect(ox + x * cs, oy + y * cs, cs + 0.5, cs + 0.5);
+        c.fillRect(x0, y0, cs + 0.5, cs + 0.5);
+        if (!v) continue;
+        c.fillStyle = `rgba(255,255,255,${0.04 + hv * 0.05})`;
+        c.fillRect(x0 + 2, y0 + 2, cs - 4, cs * 0.12);
+        c.fillStyle = 'rgba(0,0,0,.12)';
+        c.fillRect(x0 + 2, y0 + cs * 0.86, cs - 4, cs * 0.12);
+        if (hv > 0.72) {
+          c.fillStyle = 'rgba(61,220,151,.22)';
+          c.beginPath();
+          c.arc(x0 + cs * (0.25 + hash(x + y * 7) * 0.5), y0 + cs * 0.75, cs * 0.08, 0, TAU);
+          c.arc(x0 + cs * (0.3 + hash(x * 3 + y) * 0.4), y0 + cs * 0.8, cs * 0.06, 0, TAU);
+          c.fill();
+        }
       }
-    // walls
+    // walls: one path drawn three times, as a shadow, the stone and its lit top edge
+    const wallPath = (vis: boolean) => {
+      c.beginPath();
+      for (let y = 0; y < ROWS; y++)
+        for (let x = 0; x < COLS; x++) {
+          const v = visible(x, y), mem = this.seenCells.has(at(x, y));
+          if (vis ? !v : v || !mem) continue;
+          const cw = m.w[at(x, y)], x0 = ox + x * cs, y0 = oy + y * cs;
+          if (cw & 1) {
+            c.moveTo(x0, y0);
+            c.lineTo(x0 + cs, y0);
+          }
+          if (cw & 2) {
+            c.moveTo(x0 + cs, y0);
+            c.lineTo(x0 + cs, y0 + cs);
+          }
+          if (cw & 4) {
+            c.moveTo(x0, y0 + cs);
+            c.lineTo(x0 + cs, y0 + cs);
+          }
+          if (cw & 8) {
+            c.moveTo(x0, y0);
+            c.lineTo(x0, y0 + cs);
+          }
+        }
+    };
+    const lw = Math.max(4, cs * 0.12);
     c.lineCap = 'round';
-    for (let y = 0; y < ROWS; y++)
-      for (let x = 0; x < COLS; x++) {
-        const v = visible(x, y), mem = this.seenCells.has(at(x, y));
-        if (!v && !mem) continue;
-        c.strokeStyle = v ? '#BDE6FF' : 'rgba(189,230,255,.35)';
-        c.lineWidth = Math.max(3, cs * 0.09);
-        const cw = m.w[at(x, y)], x0 = ox + x * cs, y0 = oy + y * cs;
-        c.beginPath();
-        if (cw & 1) {
-          c.moveTo(x0, y0);
-          c.lineTo(x0 + cs, y0);
-        }
-        if (cw & 2) {
-          c.moveTo(x0 + cs, y0);
-          c.lineTo(x0 + cs, y0 + cs);
-        }
-        if (cw & 4) {
-          c.moveTo(x0, y0 + cs);
-          c.lineTo(x0 + cs, y0 + cs);
-        }
-        if (cw & 8) {
-          c.moveTo(x0, y0);
-          c.lineTo(x0, y0 + cs);
-        }
-        c.stroke();
-      }
+    wallPath(false);
+    c.strokeStyle = 'rgba(189,230,255,.3)';
+    c.lineWidth = lw * 0.7;
+    c.stroke();
+    wallPath(true);
+    c.save();
+    c.translate(2, 4);
+    c.strokeStyle = 'rgba(0,10,20,.45)';
+    c.lineWidth = lw * 1.2;
+    c.stroke();
+    c.restore();
+    c.strokeStyle = '#8fc6e6';
+    c.lineWidth = lw;
+    c.stroke();
+    c.save();
+    c.translate(-0.8, -1.4);
+    c.strokeStyle = '#e8f7ff';
+    c.lineWidth = lw * 0.35;
+    c.stroke();
+    c.restore();
     // treasure: always on the navigator's map; runners only see it up close
     const [gx, gy] = m.gold;
     if (nav || reveal || Math.abs(gx - s.me.x) + Math.abs(gy - s.me.y) <= 2) {
@@ -454,8 +523,51 @@ class WhisperView implements View {
     text(c, `Round ${s.round + 1} of ${s.rounds}`, w - 26, 42, 12, 'rgba(255,255,255,.6)', { align: 'right' });
     text(c, `${s.wins[0]} : ${s.wins[1]}`, w - 26, 66, 16, '#fff', { align: 'right', weight: 700 });
     if (nav) {
-      text(c, `Arrows: ${s.arrows.length} of ${ARROWS}. Tap again to turn, four taps to remove`, w / 2, h - 96, 12, 'rgba(255,255,255,.75)', { max: w - 20 });
-      text(c, 'No talking! Arrows only', w / 2, h - 70, 15, '#FFD23F', { weight: 700 });
+      // compass rose in the space under the map, and the arrows still in hand
+      const bottom = this.grid.oy + this.grid.cs * ROWS + 16, room = h - 120 - bottom;
+      if (room > 70) {
+        const cx = w / 2, cy = bottom + room / 2, R = Math.min(room * 0.42, 60);
+        c.save();
+        c.translate(cx, cy);
+        c.rotate(Math.sin(t * 0.6) * 0.06);
+        c.strokeStyle = 'rgba(255,210,63,.35)';
+        c.lineWidth = 1.5;
+        c.beginPath();
+        c.arc(0, 0, R, 0, TAU);
+        c.stroke();
+        for (let k = 0; k < 8; k++) {
+          const a = (k / 8) * TAU - Math.PI / 2, long = k % 2 === 0, rad = long ? R * 0.95 : R * 0.55;
+          c.beginPath();
+          c.moveTo(Math.cos(a) * rad, Math.sin(a) * rad);
+          c.lineTo(Math.cos(a + 0.35) * R * 0.18, Math.sin(a + 0.35) * R * 0.18);
+          c.lineTo(Math.cos(a - 0.35) * R * 0.18, Math.sin(a - 0.35) * R * 0.18);
+          c.closePath();
+          c.fillStyle = k === 0 ? '#FFD23F' : long ? 'rgba(232,247,255,.75)' : 'rgba(232,247,255,.35)';
+          c.fill();
+        }
+        c.restore();
+        text(c, 'N', cx, cy - R - 10, 13, '#FFD23F', { weight: 700 });
+      }
+      for (let k = 0; k < ARROWS; k++) {
+        const used = k < s.arrows.length, x = w / 2 + (k - 1) * 40, y = h - 104;
+        c.save();
+        c.translate(x, y);
+        if (!used) glow(c, 0, 0, 22, TEAM_COL[s.team], 0.5);
+        c.fillStyle = used ? 'rgba(255,255,255,.15)' : '#fff';
+        c.beginPath();
+        c.moveTo(0, -13);
+        c.lineTo(11, 1);
+        c.lineTo(4, 1);
+        c.lineTo(4, 12);
+        c.lineTo(-4, 12);
+        c.lineTo(-4, 1);
+        c.lineTo(-11, 1);
+        c.closePath();
+        c.fill();
+        c.restore();
+      }
+      text(c, `${ARROWS - s.arrows.length} arrows left. Tap a square, tap again to turn`, w / 2, h - 74, 12, 'rgba(255,255,255,.75)', { max: w - 20 });
+      text(c, 'No talking! Arrows only', w / 2, h - 50, 15, '#FFD23F', { weight: 700 });
     } else if (s.ph === 'play') {
       for (const b of this.pad()) {
         const ok = open(m.w, s.me.x, s.me.y, b.d);
