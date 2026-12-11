@@ -1,9 +1,10 @@
 // Chord Hunt: every phone plays one note out loud. Slide your pitch until the room sounds the target
 // chord together: each chord note held by a different player, and nobody off the chord. Listen!
 
-import { TAU, bg, blob, clamp, glow, mix, rgba, rr, text, vignette, type C2D } from '../render/draw.ts';
+import { TAU, clamp, mix, rgba, type C2D } from '../render/draw.ts';
+import { PREC, UI, ink } from '../render/theme.ts';
 import { rankByScore, rng, type GameDef, type HostApi, type HostGame, type View, type ViewCtx } from './api.ts';
-import { banner, playerById, pointer, scoreRow, timeBar } from './kit.ts';
+import { playerById, pointer, scoreRow } from './kit.ts';
 import type { Voice } from '../ui/sound.ts';
 
 // The game runs on a clock: chords keep coming until PLAY_MS is used up (at most MAX_ROUNDS).
@@ -225,8 +226,7 @@ class ChordView implements View {
       this.bannerText = e.closer !== undefined && e.closer !== e.anchor ? `${nm(e.closer)} closed it!` : e.fast > 2 ? 'Perfect harmony!' : 'Chord found!';
       this.credit = { at: this.t, anchor: e.anchor, closer: e.closer, mult: e.mult };
       this.bannerAt = this.t;
-      this.ctx.fx.confetti(this.geo.w, 70, ['#FFD23F', '#3DDC97', '#4CC9F0', '#ffffff']);
-      this.ctx.fx.flash('#FFD23F', 0.3);
+      this.ctx.fx.flash(PREC.green, 0.12);
       this.ctx.sound.win();
       this.ctx.sound.buzz(60);
     } else if (e.e === 'missed') {
@@ -239,21 +239,22 @@ class ChordView implements View {
   frame(c: C2D, w: number, h: number, t: number, dt: number): void {
     this.t = t;
     const ctx = this.ctx, s = this.s, me = playerById(ctx, ctx.me);
-    bg(c, w, h, '#14506e', '#0b2840', '#050d1a');
+    // Precision: white page, grey panels, 1 px lines, one blue; green = on the chord, red = off
+    c.fillStyle = PREC.white;
+    c.fillRect(0, 0, w, h);
     if (!s) return;
     const now = ctx.clock();
     this.lockShown = mix(this.lockShown, s.lock, 1 - Math.exp(-12 * dt));
     this.geo = { top: 150, bot: h - 90, x: w * 0.72, w, h };
     const g = this.geo;
     const yOf = (m: number) => g.top + ((HIGH - m) / (HIGH - LOW)) * (g.bot - g.top);
+    const state = s.on ? PREC.green : PREC.red;
 
-    // the room's waves: one per player, faint, plus mine bright
-    c.save();
-    c.globalCompositeOperation = 'lighter';
+    // the room's waves: one hairline per player, mine in my state colour
     ctx.players.forEach((p, i) => {
       const mine = p.id === ctx.me, f = mine ? freq(this.pitch) / 200 : 1 + i * 0.37;
-      c.strokeStyle = rgba(p.color, mine ? 0.7 : 0.15);
-      c.lineWidth = mine ? 3 : 1.5;
+      c.strokeStyle = mine ? state : '#D1D5DB';
+      c.lineWidth = mine ? 2 : 1;
       c.beginPath();
       for (let x = 0; x <= w * 0.6; x += 4) {
         const y = h * 0.55 + Math.sin(x * 0.04 * f + t * 5 * (mine ? 1 : 0.7) + i) * (mine ? 40 : 25) * (0.6 + 0.4 * Math.sin(x * 0.01 + i));
@@ -261,88 +262,171 @@ class ChordView implements View {
       }
       c.stroke();
     });
-    c.restore();
+    hair(c, 0, h * 0.55, w * 0.6, h * 0.55, PREC.line);
 
     // the target chord on a ring of the twelve notes
-    const cx = w * 0.3, cy = 92, R = 48;
-    c.strokeStyle = 'rgba(255,255,255,.15)';
-    c.lineWidth = 2;
+    const cx = w * 0.3, cy = 92, R = 48, locked = this.lockShown;
+    c.strokeStyle = PREC.line;
+    c.lineWidth = 1;
     c.beginPath();
     c.arc(cx, cy, R, 0, TAU);
     c.stroke();
     const pts = s.pcs.map((pc) => [cx + Math.sin((pc / 12) * TAU) * R, cy - Math.cos((pc / 12) * TAU) * R] as const);
-    c.fillStyle = rgba('#FFD23F', 0.12 + this.lockShown * 0.4);
+    const chordCol = s.ph === 'found' ? PREC.green : PREC.blue;
     c.beginPath();
     pts.forEach(([x, y], i) => (i ? c.lineTo(x, y) : c.moveTo(x, y)));
     c.closePath();
+    c.fillStyle = rgba(chordCol, 0.06 + locked * 0.14);
     c.fill();
+    c.strokeStyle = chordCol;
+    c.lineWidth = 1;
+    c.stroke();
     for (let pc = 0; pc < 12; pc++) {
-      const x = cx + Math.sin((pc / 12) * TAU) * R, y = cy - Math.cos((pc / 12) * TAU) * R, inC = s.pcs.includes(pc);
-      if (inC) glow(c, x, y, 18, '#FFD23F', 0.6);
-      c.fillStyle = inC ? '#FFD23F' : 'rgba(255,255,255,.25)';
-      c.beginPath();
-      c.arc(x, y, inC ? 6 : 3, 0, TAU);
-      c.fill();
-      if (inC) text(c, NOTE[pc], x + Math.sin((pc / 12) * TAU) * 16, y - Math.cos((pc / 12) * TAU) * 16, 12, '#fff', { weight: 700 });
+      const sx = Math.sin((pc / 12) * TAU), sy = -Math.cos((pc / 12) * TAU), x = cx + sx * R, y = cy + sy * R, inC = s.pcs.includes(pc);
+      if (inC) {
+        c.fillStyle = chordCol;
+        c.fillRect(Math.round(x) - 4, Math.round(y) - 4, 8, 8);
+        ui(c, NOTE[pc], x + sx * 17, y + sy * 17, 12, PREC.text, 600, 'center');
+      } else hair(c, x - sx * 3, y - sy * 3, x + sx * 3, y + sy * 3, '#9CA3AF');
     }
-    text(c, `${NOTE[s.root]} ${s.name}`, cx, cy, 15, '#fff', { weight: 700, shadow: true });
+    c.font = `700 15px ${UI}`;
+    const nw = c.measureText(`${NOTE[s.root]} ${s.name}`).width + 12;
+    c.fillStyle = PREC.white;
+    c.fillRect(Math.round(cx - nw / 2), cy - 11, Math.round(nw), 22);
+    ui(c, `${NOTE[s.root]} ${s.name}`, cx, cy, 15, PREC.text, 700, 'center');
+    if (s.ph === 'found') {
+      // right answer: a green hairline draws under the chord name
+      c.font = `700 15px ${UI}`;
+      const tw = c.measureText(`${NOTE[s.root]} ${s.name}`).width, k = clamp((t - this.bannerAt) / 0.4, 0, 1);
+      c.fillStyle = PREC.green;
+      c.fillRect(cx - tw / 2, cy + 11, tw * (1 - Math.pow(1 - k, 3)), 2);
+    }
 
-    // how close the room is: covered notes as lamps
-    const lx = w * 0.72;
-    text(c, 'Room', lx, 46, 12, 'rgba(255,255,255,.6)');
+    // how close the room is: a grey panel with one square cell per chord note
+    const lx = w * 0.72, pw = Math.min(150, w * 0.5), px = Math.round(lx - pw / 2);
+    c.fillStyle = PREC.panel;
+    c.fillRect(px, 34, pw, 100);
+    hair(c, px, 134.5, px + pw, 134.5, PREC.line);
+    ui(c, 'Room', px + 10, 46, 12, PREC.soft, 500, 'left');
+    const cell = 16, gap = 6, rowW = s.pcs.length * cell + (s.pcs.length - 1) * gap;
     s.pcs.forEach((_, i) => {
-      const x = lx + (i - (s.pcs.length - 1) / 2) * 24, on = i < s.covered;
-      if (on) glow(c, x, 70, 20, '#3DDC97', 0.8);
-      c.fillStyle = on ? '#3DDC97' : 'rgba(255,255,255,.15)';
-      c.beginPath();
-      c.arc(x, 70, 7, 0, TAU);
-      c.fill();
+      const x = Math.round(lx - rowW / 2 + i * (cell + gap)), on = i < s.covered;
+      c.fillStyle = on ? PREC.green : PREC.white;
+      c.fillRect(x, 60, cell, cell);
+      if (!on) {
+        c.strokeStyle = '#D1D5DB';
+        c.lineWidth = 1;
+        c.strokeRect(x + 0.5, 60.5, cell - 1, cell - 1);
+      }
     });
-    text(c, `${s.covered} of ${s.pcs.length} notes held`, lx, 106, 12, '#fff');
-    text(c, s.need < s.n ? `${s.onN} on · need ${s.need} of ${s.n}` : `${s.onN} of ${s.n} players on`, lx, 124, 12, s.onN >= s.need ? '#3DDC97' : 'rgba(255,255,255,.6)');
-    if (this.lockShown > 0.02) {
-      c.save();
-      c.strokeStyle = '#FFD23F';
-      c.lineWidth = 4;
-      c.beginPath();
-      c.arc(lx, 70, 34, -Math.PI / 2, -Math.PI / 2 + TAU * this.lockShown);
-      c.stroke();
-      c.restore();
-    }
+    // lock: a square bar that fills steadily while the chord holds
+    c.fillStyle = PREC.line;
+    c.fillRect(px + 10, 82, pw - 20, 3);
+    c.fillStyle = PREC.blue;
+    c.fillRect(px + 10, 82, (pw - 20) * locked, 3);
+    ui(c, `${s.covered} of ${s.pcs.length} notes held`, lx, 100, 12, PREC.text, 600, 'center');
+    ui(c, s.need < s.n ? `${s.onN} on · need ${s.need} of ${s.n}` : `${s.onN} of ${s.n} players on`, lx, 118, 12, s.onN >= s.need ? PREC.green : PREC.soft, 500, 'center');
 
-    // my slider: a glowing string with note marks
-    c.save();
-    const sg = c.createLinearGradient(0, g.top, 0, g.bot);
-    sg.addColorStop(0, rgba(me.color, 0.8));
-    sg.addColorStop(1, rgba(me.color, 0.2));
-    rr(c, g.x - 4, g.top, 8, g.bot - g.top, 4);
-    c.fillStyle = sg;
-    c.fill();
-    c.restore();
+    // my slider: a grey track with note ticks and a square handle
+    c.fillStyle = PREC.panel;
+    c.fillRect(Math.round(g.x - 3), g.top, 6, g.bot - g.top);
     for (let m = LOW; m <= HIGH; m++) {
-      const y = yOf(m), pc = m % 12, natural = [0, 2, 4, 5, 7, 9, 11].includes(pc);
-      c.fillStyle = natural ? 'rgba(255,255,255,.45)' : 'rgba(255,255,255,.18)';
-      c.fillRect(g.x + 10, y - 0.75, natural ? 16 : 9, 1.5);
-      if (natural) text(c, NOTE[pc], g.x + 38, y, 11, 'rgba(255,255,255,.55)', { align: 'left' });
+      const y = Math.round(yOf(m)), pc = m % 12, natural = [0, 2, 4, 5, 7, 9, 11].includes(pc);
+      c.fillStyle = natural ? '#9CA3AF' : PREC.line;
+      c.fillRect(g.x + 10, y, natural ? 16 : 9, 1);
+      if (natural) ui(c, NOTE[pc], g.x + 34, y, 11, PREC.soft, 500, 'left');
     }
-    const my = yOf(this.pitch);
-    if (s.on) glow(c, g.x, my, 70 + Math.sin(t * 8) * 6, '#3DDC97', 0.8);
-    else glow(c, g.x, my, 46, me.color, 0.5);
-    blob(c, g.x, my, 22, me.color, t, { seed: 1, mouth: s.on ? 'o' : 'smile', ly: 0, squash: Math.sin(t * freq(this.pitch) * 0.02) * 0.04 });
-    text(c, s.on ? 'On the chord!' : 'Slide to find a chord note', w * 0.3, h - 140, 15, s.on ? '#3DDC97' : '#fff', { weight: 600, shadow: true });
-    text(c, 'Hold first = anchor +2 · complete it = closer +3', w * 0.3, h - 116, 11, 'rgba(255,255,255,.6)', { max: w * 0.56 });
+    const my = Math.round(yOf(this.pitch));
+    c.fillStyle = state;
+    c.fillRect(Math.round(g.x - 3), my, 6, g.bot - my); // filled part of the track up to my pitch
+    c.fillRect(Math.round(g.x - 40), my - 1, 80, 2);
+    c.fillStyle = PREC.white;
+    c.fillRect(Math.round(g.x - 13), my - 13, 26, 26);
+    c.strokeStyle = state;
+    c.lineWidth = 2;
+    c.strokeRect(Math.round(g.x - 12), my - 12, 24, 24);
+    c.fillStyle = ink(me.color);
+    c.fillRect(Math.round(g.x - 5), my - 5, 10, 10);
+    const tip = s.on ? 'On the chord!' : 'Slide to find a chord note', tx = 16;
+    ui(c, tip, tx, h - 140, 16, s.on ? PREC.green : PREC.text, 700, 'left', w * 0.56);
+    if (s.on) {
+      c.font = `700 16px ${UI}`;
+      c.fillStyle = PREC.green;
+      c.fillRect(tx, h - 128, Math.min(w * 0.56, c.measureText(tip).width), 2);
+    }
+    ui(c, 'Hold first = anchor +2 · complete it = closer +3', tx, h - 114, 11, PREC.soft, 500, 'left', w * 0.56);
     // who earned the bonuses on the chord just found
     if (this.credit && t - this.credit.at < 2.4) {
-      const cr = this.credit, nm = (id: number) => (id === ctx.me ? 'You' : playerById(ctx, id).name), a = clamp((2.4 - (t - cr.at)) / 0.4, 0, 1);
-      text(c, `Anchor: ${nm(cr.anchor)}${cr.closer !== cr.anchor ? `  ·  Closer: ${nm(cr.closer)}` : ''}${cr.mult > 1 ? '  ·  x2' : ''}`, w * 0.3, h - 168, 13, '#FFD23F', { weight: 700, shadow: true, alpha: a, max: w * 0.56 });
+      const cr = this.credit, nm = (id: number) => (id === ctx.me ? 'You' : playerById(ctx, id).name);
+      const a = clamp((2.4 - (t - cr.at)) / 0.4, 0, 1) * clamp((t - cr.at) / 0.3, 0, 1), rise = 12 * (1 - clamp((t - cr.at) / 0.3, 0, 1));
+      c.save();
+      c.globalAlpha = a;
+      ui(c, `Anchor: ${nm(cr.anchor)}${cr.closer !== cr.anchor ? `  ·  Closer: ${nm(cr.closer)}` : ''}${cr.mult > 1 ? '  ·  x2' : ''}`, tx, h - 168 + rise, 13, PREC.blue, 700, 'left', w * 0.56);
+      c.restore();
     }
-    if (s.ph === 'hunt') timeBar(c, w, (s.ends - now) / s.dur, '#FFD23F');
-    text(c, s.last ? `Final chord · double points · found ${s.found}` : `Chord ${s.round + 1} · found ${s.found}`, 12, 20, 12, s.last ? '#FFD23F' : 'rgba(255,255,255,.6)', { align: 'left' });
+    if (s.ph === 'hunt') {
+      // square progress bar along the top: one blue, red in the last 15 %
+      const k = clamp((s.ends - now) / s.dur, 0, 1);
+      c.fillStyle = PREC.line;
+      c.fillRect(0, 0, w, 4);
+      c.fillStyle = k < 0.15 ? PREC.red : PREC.blue;
+      c.fillRect(0, 0, w * k, 4);
+    }
+    ui(c, s.last ? `Final chord · double points · found ${s.found}` : `Chord ${s.round + 1} · found ${s.found}`, 12, 20, 12, s.last ? PREC.blue : PREC.soft, s.last ? 700 : 500, 'left');
     this.voice?.set(freq(this.pitch), s.ph === 'hunt' ? 0.12 : 0.05);
+    hair(c, 0, h - 44.5, w, h - 44.5, PREC.line);
     scoreRow(c, ctx, s.scores, h - 34, w);
-    vignette(c, w, h, 0.4);
-    banner(c, w, h * 0.8, this.bannerText, (t - this.bannerAt) / 1.4, '#fff', 40);
+    this.banner(c, w, h * 0.8, t);
   }
+
+  /** Big moments: the line rises 12 px and fades in, holds, then fades; no bounce. */
+  private banner(c: C2D, w: number, h: number, t: number): void {
+    const age = t - this.bannerAt;
+    if (!this.bannerText || age < 0 || age > 1.4) return;
+    const inK = clamp(age / 0.3, 0, 1), e = 1 - Math.pow(1 - inK, 3), out = clamp((age - 1.1) / 0.3, 0, 1);
+    const found = this.s?.ph === 'found', missed = this.s?.ph === 'missed';
+    let size = 34;
+    c.font = `700 ${size}px ${UI}`;
+    let tw = c.measureText(this.bannerText).width;
+    if (tw > w - 48) {
+      size *= (w - 48) / tw;
+      tw = w - 48;
+    }
+    const y = h / 2 + 12 * (1 - e), bh = size + 30;
+    c.save();
+    c.globalAlpha = e * (1 - out);
+    c.fillStyle = PREC.white;
+    c.fillRect(0, y - bh / 2, w, bh);
+    hair(c, 0, Math.round(y - bh / 2) + 0.5, w, Math.round(y - bh / 2) + 0.5, PREC.line);
+    hair(c, 0, Math.round(y + bh / 2) - 0.5, w, Math.round(y + bh / 2) - 0.5, PREC.line);
+    ui(c, this.bannerText, w / 2, y - 2, size, PREC.text, 700, 'center');
+    c.fillStyle = found ? PREC.green : missed ? PREC.red : PREC.blue;
+    c.fillRect(w / 2 - tw / 2, y + size / 2 + 2, tw * e, 2);
+    c.restore();
+  }
+}
+
+/** Inter Display text, sentence case (Precision). */
+function ui(c: C2D, s: string, x: number, y: number, size: number, col: string, weight = 600, align: CanvasTextAlign = 'left', max?: number): void {
+  c.font = `${weight} ${size}px ${UI}`;
+  c.textAlign = align;
+  c.textBaseline = 'middle';
+  c.fillStyle = col;
+  if (max) {
+    const tw = c.measureText(s).width;
+    if (tw > max) c.font = `${weight} ${Math.max(8, Math.floor((size * max) / tw))}px ${UI}`;
+  }
+  c.fillText(s, x, y);
+}
+
+/** A crisp 1 px line. */
+function hair(c: C2D, x1: number, y1: number, x2: number, y2: number, col: string): void {
+  c.strokeStyle = col;
+  c.lineWidth = 1;
+  c.beginPath();
+  c.moveTo(x1, y1);
+  c.lineTo(x2, y2);
+  c.stroke();
 }
 
 export const chordHunt: GameDef = {

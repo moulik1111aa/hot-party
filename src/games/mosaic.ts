@@ -2,7 +2,8 @@
 // across all of them. Drag tiles to swap them on your phone, or drag one off your screen's edge to slide
 // it onto your neighbour's. Tiles lock and glow when they're home. Finish before the clock does.
 
-import { TAU, clamp, easeOut, glow, hash, mix, rgba, rr, stars, text, vignette, type C2D } from '../render/draw.ts';
+import { TAU, clamp, easeOut, hash, mix, type C2D } from '../render/draw.ts';
+import { PRINT, ROUND, paper, say } from '../render/theme.ts';
 import { rankByScore, rng, type GameDef, type HostApi, type HostGame, type View, type ViewCtx } from './api.ts';
 import { banner, pointer, timeBar } from './kit.ts';
 
@@ -10,107 +11,171 @@ export const TC = 3, TR = 4, PER = TC * TR;
 /** Game length grows a little with the row: 76 s for two phones, 108 s for six. */
 export const durFor = (n: number) => 60000 + n * 8000;
 const HOME = 2, GOLD = 6, ASSIST = 1, FINISH = 3, PAUSE = 2600;
-/** Sky, ridges and lake for each picture in turn, so every new picture looks different. */
-const PALETTES = [
-  { sky: ['#FF7E5F', '#F15BB5', '#4361EE', '#240046'], ridge: ['#6A4C93', '#3D2C5E'], lake: ['#5E60CE', '#14143A'] },
-  { sky: ['#FFD6A5', '#7AE7C7', '#2EC4B6', '#0B3C49'], ridge: ['#1B6F6A', '#0F4C4A'], lake: ['#3DCCC7', '#0A2F35'] },
-  { sky: ['#FFE066', '#FF8C42', '#D7263D', '#3B0918'], ridge: ['#7A1E2C', '#4A0E1A'], lake: ['#E85D75', '#2A0610'] },
-  { sky: ['#B8F2E6', '#5EEAD4', '#3A86FF', '#0B0033'], ridge: ['#264653', '#1D3557'], lake: ['#4CC9F0', '#0B132B'] },
-];
 
 /** Which phone, column and row a slot is. */
 export const slotOf = (s: number) => ({ p: Math.floor(s / PER), c: (s % PER) % TC, r: Math.floor((s % PER) / TC) });
 export const slotAt = (p: number, c: number, r: number) => p * PER + r * TC + c;
 
-/** The whole picture in tile units (width n*3, height 4): a sky that shifts from dusk to night along the row. */
+/** Ink sets for each picture in turn (Print colours), so every new picture looks different. */
+const PALETTES = [
+  { sky: PRINT.yellow, far: PRINT.pink, near: PRINT.blue, sun: PRINT.pink, lake: PRINT.teal },
+  { sky: PRINT.pink, far: PRINT.yellow, near: PRINT.teal, sun: PRINT.yellow, lake: PRINT.blue },
+  { sky: PRINT.teal, far: PRINT.blue, near: PRINT.pink, sun: PRINT.yellow, lake: PRINT.pink },
+  { sky: PRINT.blue, far: PRINT.teal, near: PRINT.yellow, sun: PRINT.pink, lake: PRINT.teal },
+];
+
+/** Halftone dots that stay one printed size whatever scale the picture is drawn at. */
+const dotCache = new Map<string, CanvasPattern | null>();
+function dots(c: C2D, col: string, px = 6, dot = 0.36): CanvasPattern | null {
+  if (typeof document === 'undefined') return null;
+  const sc = Math.abs(c.getTransform?.().a ?? 1) || 1, key = `${col}|${px}|${dot}|${sc.toFixed(3)}`;
+  if (dotCache.has(key)) return dotCache.get(key)!;
+  const cv = document.createElement('canvas') as HTMLCanvasElement;
+  cv.width = cv.height = px * 2;
+  const g = cv.getContext('2d');
+  if (!g) return null;
+  g.fillStyle = col;
+  for (const [x, y] of [[px / 2, px / 2], [px * 1.5, px * 1.5], [px * 1.5, px / 2], [px / 2, px * 1.5]]) {
+    g.beginPath();
+    g.arc(x, y, px * dot, 0, TAU);
+    g.fill();
+  }
+  const p = c.createPattern(cv as unknown as CanvasImageSource, 'repeat');
+  try {
+    p?.setTransform(new DOMMatrix().scale(1 / sc).rotate(30));
+  } catch {
+    /* unrotated dots are fine */
+  }
+  dotCache.set(key, p);
+  return p;
+}
+
+/** Print one plate: flat colour multiplied onto the paper, then its halftone dots a hair out of register.
+ *  The dots are drawn in picture units on a 30 degree screen, so they print the same at any scale. */
+function plate(c: C2D, path: () => void, col: string, tone: string | null, slip = 0.05, box: [number, number, number, number] = [0, 0, 99, TR]): void {
+  c.save();
+  c.globalCompositeOperation = 'multiply';
+  path();
+  c.fillStyle = col;
+  c.fill();
+  if (tone) {
+    path();
+    c.clip();
+    c.translate(slip, slip * 0.6);
+    const st = 0.065, ca = Math.cos(0.52), sa = Math.sin(0.52), [x0, y0, x1, y1] = box;
+    const cx = (x0 + x1) / 2, cy = (y0 + y1) / 2, rad = Math.hypot(x1 - x0, y1 - y0) / 2 + st;
+    c.fillStyle = tone;
+    c.beginPath();
+    for (let u = -rad; u <= rad; u += st)
+      for (let v = -rad; v <= rad; v += st) {
+        const x = cx + u * ca - v * sa, y = cy + u * sa + v * ca;
+        if (x < x0 - st || x > x1 + st || y < y0 - st || y > y1 + st) continue;
+        c.moveTo(x + st * 0.26, y);
+        c.arc(x, y, st * 0.26, 0, TAU);
+      }
+    c.fill();
+  }
+  c.restore();
+}
+
+/** The whole picture in tile units (width n*3, height 4): a riso landscape poster, a new ink set each picture. */
 export function picture(c: C2D, n: number, seed: number, wave = 0): void {
   const W = n * TC, r = rng(seed ^ 0x77 ^ (wave * 7919)), pal = PALETTES[wave % PALETTES.length];
   seed += wave * 31;
-  const sky = c.createLinearGradient(0, 0, W, 0);
-  const hues = pal.sky;
-  hues.forEach((a, i) => sky.addColorStop(i / (hues.length - 1), a));
-  c.fillStyle = sky;
+  c.fillStyle = PRINT.paper;
   c.fillRect(0, 0, W, TR);
-  const glowY = c.createLinearGradient(0, 0, 0, TR);
-  glowY.addColorStop(0, 'rgba(255,255,255,0)');
-  glowY.addColorStop(0.6, 'rgba(255,220,180,.25)');
-  glowY.addColorStop(1, 'rgba(255,220,180,0)');
-  c.fillStyle = glowY;
-  c.fillRect(0, 0, W, TR);
-  // stars, more toward the night end
-  for (let i = 0; i < W * 14; i++) {
-    const x = hash(i * 3 + seed) * W, y = hash(i * 7 + 1) * TR * 0.6;
-    if (hash(i * 11) > x / W + 0.15) continue;
-    c.fillStyle = `rgba(255,255,255,${0.3 + hash(i) * 0.7})`;
-    c.fillRect(x, y, 0.03, 0.03);
+  // sky plate: flat ink across the top, with halftone bands that thicken toward the right-hand end
+  plate(c, () => { c.beginPath(); c.rect(0, 0, W, 3.3); }, pal.sky, null);
+  for (let i = 0; i < n; i++) {
+    if (i % 2 === 0) continue;
+    plate(c, () => { c.beginPath(); c.rect(i * TC, 0, TC, 3.3); }, 'rgba(0,0,0,0)', 'rgba(28,26,51,.18)', 0, [i * TC, 0, i * TC + TC, 3.3]);
   }
-  // sun and moon
-  const sx = W * 0.12 + r() * W * 0.1;
-  c.fillStyle = 'rgba(255,240,200,.35)';
-  c.beginPath();
-  c.arc(sx, 1.3, 0.9, 0, TAU);
-  c.fill();
-  c.fillStyle = '#FFF3C4';
-  c.beginPath();
-  c.arc(sx, 1.3, 0.55, 0, TAU);
-  c.fill();
-  const mx = W * 0.8 + r() * W * 0.1;
-  c.fillStyle = '#F6F1FF';
-  c.beginPath();
-  c.arc(mx, 0.8, 0.35, 0, TAU);
-  c.fill();
-  c.fillStyle = hues[3];
-  c.beginPath();
-  c.arc(mx + 0.14, 0.72, 0.3, 0, TAU);
-  c.fill();
-  // clouds
-  for (let i = 0; i < W * 0.6; i++) {
-    const x = r() * W, y = 0.5 + r() * 1.3, s = 0.25 + r() * 0.3;
-    c.fillStyle = `rgba(255,255,255,${0.25 + r() * 0.25})`;
-    for (let k = 0; k < 4; k++) {
+  // printed sky stripes, each phone's strip at its own height, so tiles tell apart
+  for (let i = 0; i < W; i++) {
+    const y = 0.25 + hash(i * 5 + seed) * 1.6, len = 0.4 + hash(i * 3) * 0.9;
+    c.fillStyle = PRINT.paper;
+    c.fillRect(i + hash(i) * 0.3, y, len, 0.09);
+  }
+  // sun: big disc in one ink, its second plate slipped off register; rays as a ring of triangles
+  const sx = W * 0.14 + r() * W * 0.12, sy = 1.25;
+  plate(c, () => { c.beginPath(); c.arc(sx, sy, 0.62, 0, TAU); }, pal.sun, 'rgba(28,26,51,.35)', 0.05, [sx - 0.7, sy - 0.7, sx + 0.7, sy + 0.7]);
+  plate(c, () => { c.beginPath(); c.arc(sx + 0.1, sy + 0.07, 0.62, 0, TAU); }, PRINT.yellow === pal.sun ? PRINT.pink : PRINT.yellow, null);
+  for (let k = 0; k < 12; k++) {
+    const a = (k / 12) * TAU;
+    plate(c, () => {
       c.beginPath();
-      c.ellipse(x + k * s * 0.7, y + Math.sin(k * 2) * s * 0.15, s * 0.7, s * 0.35, 0, 0, TAU);
-      c.fill();
-    }
+      c.moveTo(sx + Math.cos(a - 0.08) * 0.78, sy + Math.sin(a - 0.08) * 0.78);
+      c.lineTo(sx + Math.cos(a) * 1.05, sy + Math.sin(a) * 1.05);
+      c.lineTo(sx + Math.cos(a + 0.08) * 0.78, sy + Math.sin(a + 0.08) * 0.78);
+    }, pal.sun, null);
   }
-  // three mountain ridges
-  const ridge = (base: number, amp: number, col: string, f: number) => {
-    c.fillStyle = col;
+  // moon at the far end: a crescent cut from paper
+  const mx = W * 0.82 + r() * W * 0.08;
+  c.fillStyle = PRINT.paper;
+  c.beginPath();
+  c.arc(mx, 0.85, 0.42, 0, TAU);
+  c.fill();
+  plate(c, () => { c.beginPath(); c.arc(mx + 0.16, 0.76, 0.36, 0, TAU); }, pal.sky, null);
+  // birds: small ink chevrons
+  for (let i = 0; i < W * 0.8; i++) {
+    const x = r() * W, y = 0.3 + r() * 1.4, s = 0.08 + r() * 0.06;
+    c.strokeStyle = PRINT.ink;
+    c.lineWidth = 0.035;
     c.beginPath();
-    c.moveTo(0, TR);
-    for (let x = 0; x <= W; x += 0.1) c.lineTo(x, base - amp * (0.5 + 0.5 * Math.sin(x * f + seed)) - amp * 0.4 * Math.sin(x * f * 2.7 + 1));
-    c.lineTo(W, TR);
-    c.fill();
-  };
-  ridge(2.6, 0.9, pal.ridge[0], 0.9);
-  ridge(3.0, 0.6, pal.ridge[1], 1.4);
-  // lake with reflections
-  const lake = c.createLinearGradient(0, 3.25, 0, TR);
-  lake.addColorStop(0, pal.lake[0]);
-  lake.addColorStop(1, pal.lake[1]);
-  c.fillStyle = lake;
-  c.fillRect(0, 3.25, W, 0.75);
-  for (let i = 0; i < W * 5; i++) {
-    c.fillStyle = 'rgba(255,255,255,.2)';
-    c.fillRect(hash(i + 5) * W, 3.3 + hash(i * 3) * 0.6, 0.2 + hash(i) * 0.3, 0.02);
+    c.moveTo(x - s, y - s * 0.5);
+    c.lineTo(x, y);
+    c.lineTo(x + s, y - s * 0.5);
+    c.stroke();
   }
-  // pine trees on the shore, each a little different
-  for (let i = 0; i < W * 2.2; i++) {
-    const x = hash(i * 13 + seed) * W, h = 0.35 + hash(i * 5) * 0.5, y = 3.28;
-    c.fillStyle = i % 3 ? '#1B1035' : '#26154A';
+  // two ridges printed in two inks that overprint where they cross
+  const ridge = (base: number, amp: number, col: string, f: number, ph: number) =>
+    plate(c, () => {
+      c.beginPath();
+      c.moveTo(0, TR);
+      for (let x = 0; x <= W + 0.01; x += 0.25) c.lineTo(x, base - amp * (0.5 + 0.5 * Math.sin(x * f + seed + ph)) - amp * 0.4 * Math.sin(x * f * 2.7 + 1 + ph));
+      c.lineTo(W, TR);
+      c.closePath();
+    }, col, 'rgba(28,26,51,.4)', 0.06, [0, base - amp * 1.5, W, TR]);
+  ridge(2.5, 1.0, pal.far, 0.9, 0);
+  // the near ridge and the lake are knocked out of the plates behind, so they print in their own clean ink
+  c.fillStyle = PRINT.paper;
+  c.beginPath();
+  c.moveTo(0, TR);
+  for (let x = 0; x <= W + 0.01; x += 0.25) c.lineTo(x, 3.0 - 0.6 * (0.5 + 0.5 * Math.sin(x * 1.4 + seed + 2)) - 0.6 * 0.4 * Math.sin(x * 1.4 * 2.7 + 1 + 2));
+  c.lineTo(W, TR);
+  c.closePath();
+  c.fill();
+  ridge(3.0, 0.6, pal.near, 1.4, 2);
+  c.fillStyle = PRINT.paper;
+  c.fillRect(0, 3.28, W, 0.72);
+  // lake: a flat teal band with printed ripple bars
+  plate(c, () => { c.beginPath(); c.rect(0, 3.28, W, 0.72); }, pal.lake, null);
+  for (let i = 0; i < W * 4; i++) {
+    c.fillStyle = PRINT.paper;
+    c.fillRect(hash(i + 5) * W, 3.36 + hash(i * 3) * 0.58, 0.18 + hash(i) * 0.4, 0.04);
+  }
+  // pines on the shore in dark ink, each a little different
+  for (let i = 0; i < W * 2; i++) {
+    const x = hash(i * 13 + seed) * W, h = 0.3 + hash(i * 5) * 0.5, y = 3.3;
+    c.fillStyle = PRINT.ink;
     c.beginPath();
     c.moveTo(x, y - h);
-    c.lineTo(x + h * 0.28, y);
-    c.lineTo(x - h * 0.28, y);
+    c.lineTo(x + h * 0.26, y);
+    c.lineTo(x - h * 0.26, y);
     c.fill();
   }
-  // a few lit windows of a little village, so night tiles aren't all alike
+  // one little house per tile column, with a yellow window
   for (let i = 0; i < W; i++) {
-    const x = (i + 0.5) + (hash(i * 9) - 0.5) * 0.6;
-    c.fillStyle = '#20123d';
-    c.fillRect(x - 0.12, 3.02, 0.24, 0.24);
-    c.fillStyle = '#FFD23F';
-    c.fillRect(x - 0.05, 3.08, 0.06, 0.06);
+    const x = i + 0.5 + (hash(i * 9) - 0.5) * 0.5;
+    c.fillStyle = PRINT.ink;
+    c.fillRect(x - 0.13, 3.04, 0.26, 0.24);
+    c.beginPath();
+    c.moveTo(x - 0.17, 3.05);
+    c.lineTo(x, 2.9);
+    c.lineTo(x + 0.17, 3.05);
+    c.fill();
+    c.fillStyle = PRINT.yellow;
+    c.fillRect(x - 0.05, 3.1, 0.08, 0.08);
   }
 }
 
@@ -369,17 +434,17 @@ class MosaicView implements View {
         if (slotOf(h).p !== seat) continue;
         this.homeAt.set(h, this.t);
         const { c, r } = slotOf(h), gold = e.gold && h === this.s?.gold;
-        ctx.fx.burst((c + 0.5) * this.ts, this.gy + (r + 0.5) * this.ts, '#FFD23F', gold ? 40 : 16, gold ? 300 : 180);
+        ctx.fx.burst((c + 0.5) * this.ts, this.gy + (r + 0.5) * this.ts, PRINT.yellow, gold ? 40 : 16, gold ? 300 : 180);
         ctx.sound.coin();
         ctx.sound.buzz(gold ? 80 : 20);
-        if (e.by === seat) this.pops.push({ x: (c + 0.5) * this.ts, y: this.gy + (r + 0.3) * this.ts, txt: `+${gold ? GOLD : HOME}`, col: '#FFD23F', at: this.t });
+        if (e.by === seat) this.pops.push({ x: (c + 0.5) * this.ts, y: this.gy + (r + 0.3) * this.ts, txt: `+${gold ? GOLD : HOME}`, col: PRINT.pink, at: this.t });
       }
       if (e.gold) {
         this.bannerText = e.by === seat ? 'Gold tile! +6' : `${name(e.by)} locked the gold tile`;
         this.bannerAt = this.t;
         if (e.by === seat) ctx.sound.win();
       }
-      if (e.as?.includes(seat)) this.pops.push({ x: this.w / 2, y: this.gy - 20, txt: `+${ASSIST} assist`, col: '#7AE7C7', at: this.t });
+      if (e.as?.includes(seat)) this.pops.push({ x: this.w / 2, y: this.gy - 20, txt: `+${ASSIST} assist`, col: PRINT.teal, at: this.t });
       if (e.cross && slotOf(e.b).p === seat && !mineA) ctx.sound.buzz(30);
     } else if (e.e === 'done') {
       this.bannerText = e.by === seat ? `You finished it! +${FINISH}` : `Picture ${e.pics} done! ${name(e.by)} +${FINISH}`;
@@ -414,14 +479,36 @@ class MosaicView implements View {
     c.restore();
   }
 
-  /** The gold tile shimmers wherever it is, so everyone can see who is about to bank it. */
+  /** The gold tile carries a printed yellow frame and star wherever it is, so everyone can see who is about to bank it. */
   private goldMark(c: C2D, x: number, y: number, ts: number, t: number, home: boolean): void {
-    const k = 0.5 + 0.5 * Math.sin(t * 6);
-    glow(c, x + ts / 2, y + ts / 2, ts * 0.7, '#FFD23F', home ? 0.25 : 0.35 + 0.25 * k);
-    c.strokeStyle = rgba('#FFD23F', home ? 0.9 : 0.6 + 0.4 * k);
-    c.lineWidth = 4;
+    const k = home ? 1 : 0.5 + 0.5 * Math.sin(t * 6);
+    c.save();
+    c.globalCompositeOperation = 'multiply';
+    c.strokeStyle = PRINT.yellow;
+    c.lineWidth = 7 + k * 3;
+    c.strokeRect(x + 5, y + 5, ts - 10, ts - 10);
+    c.restore();
+    c.strokeStyle = PRINT.ink;
+    c.lineWidth = 2;
     c.strokeRect(x + 3, y + 3, ts - 6, ts - 6);
-    text(c, '★', x + ts - 14, y + 16, 16, '#FFD23F', { weight: 700, shadow: true });
+    const cx = x + ts - 17, cy = y + 17, R = 11 + k * 2;
+    const star = (ox: number, oy: number) => {
+      c.beginPath();
+      for (let j = 0; j < 10; j++) {
+        const rad = (j % 2 ? 0.45 : 1) * R, a = -Math.PI / 2 + (j / 10) * TAU;
+        c.lineTo(ox + Math.cos(a) * rad, oy + Math.sin(a) * rad);
+      }
+      c.closePath();
+    };
+    star(cx + 3, cy + 2);
+    c.fillStyle = PRINT.pink;
+    c.fill();
+    star(cx, cy);
+    c.fillStyle = PRINT.yellow;
+    c.fill();
+    c.lineWidth = 2;
+    c.strokeStyle = PRINT.ink;
+    c.stroke();
   }
 
   private ensurePic(n: number): void {
@@ -438,7 +525,7 @@ class MosaicView implements View {
       const g = cv.getContext('2d');
       if (!g) return;
       g.scale(k, k);
-      picture(g, n, this.ctx.seed, wave);
+      picture(g as unknown as C2D, n, this.ctx.seed, wave);
       this.pic = cv;
       this.picScale = k;
     } catch {
@@ -446,107 +533,181 @@ class MosaicView implements View {
     }
   }
 
+  private bgArt: HTMLCanvasElement | null = null;
+  private bgKey = '';
+  private screen: HTMLCanvasElement | null = null;
+  private screenKey = '';
+  /** Cream paper with its grain, drawn once per size. */
+  private ground(w: number, h: number): HTMLCanvasElement | null {
+    const key = `${w}x${h}`;
+    if (this.bgKey === key) return this.bgArt;
+    this.bgKey = key;
+    if (typeof document === 'undefined') return (this.bgArt = null);
+    const cv = document.createElement('canvas');
+    cv.width = Math.round(w * 1.5);
+    cv.height = Math.round(h * 1.5);
+    const g = cv.getContext('2d') as unknown as C2D | null;
+    if (!g) return (this.bgArt = null);
+    g.scale(1.5, 1.5);
+    paper(g, w, h, PRINT.paper);
+    return (this.bgArt = cv);
+  }
+  /** A light halftone screen laid over tiles that are not home yet, drawn once per tile size. */
+  private screenFor(ts: number): HTMLCanvasElement | null {
+    const key = `${Math.round(ts)}`;
+    if (this.screenKey === key) return this.screen;
+    this.screenKey = key;
+    if (typeof document === 'undefined') return (this.screen = null);
+    const sz = Math.round(ts * 1.2) + 4, cv = document.createElement('canvas');
+    cv.width = cv.height = sz * 2;
+    const g = cv.getContext('2d') as unknown as C2D | null;
+    if (!g) return (this.screen = null);
+    g.scale(2, 2);
+    const p = dots(g, 'rgba(28,26,51,.14)', 6, 0.3);
+    if (p) {
+      g.fillStyle = p;
+      g.fillRect(0, 0, sz, sz);
+    }
+    return (this.screen = cv);
+  }
+
   frame(c: C2D, w: number, h: number, t: number, dt: number): void {
     this.t = t;
     this.w = w;
     this.h = h;
-    const { ctx } = this, s = this.s, n = ctx.players.length, seat = ctx.seat, now = ctx.clock();
+    const { ctx } = this, s = this.s, n = ctx.players.length, seat = ctx.seat, now = ctx.clock(), K = PRINT.ink;
     this.ensurePic(n);
-    const g0 = c.createLinearGradient(0, 0, 0, h);
-    g0.addColorStop(0, '#1d1038');
-    g0.addColorStop(1, '#0b0618');
-    c.fillStyle = g0;
-    c.fillRect(0, 0, w, h);
-    glow(c, w * 0.5, h * 0.18, w * 0.7, '#9B5DE5', 0.25);
-    stars(c, w, h * 0.5, 30, t, 11);
+    const ground = this.ground(w, h);
+    if (ground) c.drawImage(ground as unknown as CanvasImageSource, 0, 0, w, h);
+    else paper(c, w, h, PRINT.paper, false);
     this.ts = Math.min(w / TC, (h - 190) / TR);
     this.gy = Math.max(150, h - 40 - this.ts * TR);
     if (!s) return;
     const ts = this.ts, gy = this.gy, gx = (w - ts * TC) / 2;
-    // the preview strip: the whole picture, with my part outlined
+    // the preview strip: the whole picture as a little print, pink plate slipped behind, my part outlined
     const ph = clamp(gy - 58 - 58, 46, 190), pw = ph * ((n * TC) / TR), px = (w - Math.min(pw, w - 28)) / 2, pk = Math.min(pw, w - 28) / (n * TC);
-    const done = s.tiles.length ? s.done / s.tiles.length : 0;
-    glow(c, w / 2, 61 + (pk * TR) / 2, pk * n * TC * 0.6, '#FFD23F', 0.15 + done * 0.35);
+    const done = s.tiles.length ? s.done / s.tiles.length : 0, PW = pk * n * TC, PH = pk * TR;
     c.save();
-    c.shadowColor = 'rgba(0,0,0,.5)';
-    c.shadowBlur = 18;
-    c.shadowOffsetY = 6;
-    rr(c, px - 6, 55, pk * n * TC + 12, pk * TR + 12, 12);
-    c.fillStyle = '#2a1a4a';
-    c.fill();
+    c.globalCompositeOperation = 'multiply';
+    c.fillStyle = PRINT.pink;
+    c.fillRect(px + 2, 65, PW + 8, PH + 8);
     c.restore();
-    rr(c, px - 6, 55, pk * n * TC + 12, pk * TR + 12, 12);
-    c.strokeStyle = 'rgba(255,210,63,.6)';
-    c.lineWidth = 2;
-    c.stroke();
     c.save();
     c.beginPath();
-    c.rect(px, 61, pk * n * TC, pk * TR);
+    c.rect(px - 4, 57, PW + 8, PH + 8);
+    c.fillStyle = PRINT.paper;
+    c.fill();
+    c.rect(px, 61, PW, PH);
+    c.restore();
+    c.save();
+    c.beginPath();
+    c.rect(px, 61, PW, PH);
     c.clip();
-    if (this.pic) c.drawImage(this.pic, px, 61, pk * n * TC, pk * TR);
+    if (this.pic) c.drawImage(this.pic, px, 61, PW, PH);
     else {
       c.translate(px, 61);
       c.scale(pk, pk);
       picture(c, n, ctx.seed, s.wave);
     }
     c.restore();
-    // everyone else's part dims a little, mine is outlined and pulses
+    // everyone else's part is screened back with paper, mine is ringed in ink
     for (let i = 0; i < n; i++) {
       if (i === seat) continue;
-      c.fillStyle = 'rgba(10,6,24,.35)';
-      c.fillRect(px + i * TC * pk, 61, TC * pk, TR * pk);
+      c.fillStyle = 'rgba(244,238,226,.45)';
+      c.fillRect(px + i * TC * pk, 61, TC * pk, PH);
     }
-    c.strokeStyle = '#fff';
-    c.lineWidth = 2.5 + Math.sin(t * 4) * 0.8;
-    c.strokeRect(px + seat * TC * pk, 61, TC * pk, TR * pk);
-    // progress toward the whole picture
-    const by = 61 + pk * TR + 30, bw = Math.min(220, w - 80);
-    rr(c, w / 2 - bw / 2, by, bw, 6, 3);
-    c.fillStyle = 'rgba(255,255,255,.12)';
-    c.fill();
+    c.strokeStyle = K;
+    c.lineWidth = 1.5;
+    c.strokeRect(px - 4, 57, PW + 8, PH + 8);
+    c.lineWidth = 3.5 + Math.sin(t * 4) * 0.8;
+    c.strokeRect(px + seat * TC * pk, 61, TC * pk, PH);
+    // progress toward the whole picture: an ink outline filling with blue, halftone over it
+    const by = 61 + PH + 30, bw = Math.min(220, w - 80);
+    c.lineWidth = 1.5;
+    c.strokeStyle = K;
+    c.strokeRect(w / 2 - bw / 2, by, bw, 8);
     if (done > 0) {
-      rr(c, w / 2 - bw / 2, by, Math.max(6, bw * done), 6, 3);
-      c.fillStyle = '#FFD23F';
+      const fill = () => { c.beginPath(); c.rect(w / 2 - bw / 2, by, Math.max(4, bw * done), 8); };
+      c.save();
+      c.globalCompositeOperation = 'multiply';
+      fill();
+      c.fillStyle = PRINT.blue;
       c.fill();
+      c.translate(2, 2);
+      fill();
+      c.fillStyle = PRINT.pink;
+      c.globalAlpha = 0.6;
+      c.fill();
+      c.restore();
     }
-    timeBar(c, w, (s.ends - now) / durFor(n), '#FFD23F');
+    timeBar(c, w, (s.ends - now) / durFor(n), PRINT.blue);
     const total = s.tiles.length, mySc = s.sc[seat] ?? 0, place = 1 + s.sc.filter((v) => v > mySc).length;
-    text(c, `Picture ${s.wave + 1} · ${s.done} of ${total} home`, w / 2, 30, 15, '#fff', { weight: 700 });
-    text(c, `${mySc}`, 14, 30, 18, '#FFD23F', { align: 'left', weight: 700 });
-    text(c, place === 1 ? 'MVP' : `#${place}`, w - 14, 30, 13, place === 1 ? '#FFD23F' : 'rgba(255,255,255,.6)', { align: 'right', weight: 700 });
-    text(c, 'Lock tiles home to score. Find the gold one', w / 2, 61 + pk * TR + 18, 11, 'rgba(255,255,255,.6)');
-    // tiles
+    say(c, `picture ${s.wave + 1} · ${s.done} of ${total} home`, w / 2, 30, 16, K, { font: ROUND, caps: false });
+    say(c, `${mySc}`, 14, 31, 24, PRINT.pink, { font: ROUND, align: 'left', shadow: PRINT.blue, dx: 2 });
+    say(c, place === 1 ? 'mvp' : `#${place}`, w - 14, 30, 15, place === 1 ? PRINT.blue : K, { font: ROUND, align: 'right', caps: false });
+    say(c, 'lock tiles home to score. find the gold one', w / 2, 61 + PH + 18, 12, K, { font: ROUND, caps: false });
+    // tiles: printed squares on the paper with a cream gutter
+    c.strokeStyle = K;
+    c.lineWidth = 2;
+    c.strokeRect(gx - 2, gy - 2, ts * TC + 4, ts * TR + 4);
     for (let k = 0; k < PER; k++) {
       const slot = seat * PER + k, tile = s.tiles[slot], { c: cc, r } = slotOf(slot);
       let x = gx + cc * ts, y = gy + r * ts;
       if (this.drag?.slot === slot) {
-        c.fillStyle = 'rgba(255,255,255,.05)';
-        c.fillRect(x, y, ts, ts);
+        c.fillStyle = PRINT.paper;
+        c.fillRect(x + 2, y + 2, ts - 4, ts - 4);
+        c.strokeStyle = PRINT.ink;
+        c.setLineDash([5, 5]);
+        c.lineWidth = 2;
+        c.strokeRect(x + 6, y + 6, ts - 12, ts - 12);
+        c.setLineDash([]);
         continue;
       }
       const mv = this.moved.get(slot);
+      let pop = 1;
       if (mv) {
-        const k2 = easeOut((t - mv.at) / 0.25);
+        const k2 = clamp((t - mv.at) / 0.3, 0, 1), e = easeOut(k2);
         if (k2 >= 1) this.moved.delete(slot);
-        x = mix(mv.from[0], x, k2);
-        y = mix(mv.from[1], y, k2);
+        x = mix(mv.from[0], x, e);
+        y = mix(mv.from[1], y, e);
+        pop = 1 + 0.08 * Math.sin(k2 * Math.PI);
       }
-      this.tile(c, tile, x + 1, y + 1, ts - 2, n);
-      if (tile === s.gold) this.goldMark(c, x, y, ts, t, tile === slot);
-      const home = tile === slot;
+      const home = tile === slot, hk = home ? clamp(1 - (t - (this.homeAt.get(slot) ?? -9)) / 0.5, 0, 1) : 0;
+      const sz = (ts - 3) * (pop + hk * 0.06), ox = x + (ts - sz) / 2, oy = y + (ts - sz) / 2;
+      this.tile(c, tile, ox, oy, sz, n);
+      if (tile === s.gold) this.goldMark(c, x, y, ts, t, home);
       if (home) {
-        const hk = clamp(1 - (t - (this.homeAt.get(slot) ?? -9)) / 0.6, 0, 1);
-        c.strokeStyle = rgba('#FFD23F', 0.35 + hk * 0.65);
-        c.lineWidth = 2 + hk * 4;
-        c.strokeRect(x + 2, y + 2, ts - 4, ts - 4);
+        // locked home: a stamped pink frame with its blue plate slipped
+        c.save();
+        c.globalCompositeOperation = 'multiply';
+        c.lineWidth = 2;
+        c.strokeStyle = PRINT.blue;
+        c.strokeRect(x + 9, y + 9, ts - 14, ts - 14);
+        c.lineWidth = 5 + hk * 5;
+        c.strokeStyle = PRINT.pink;
+        c.strokeRect(x + 5, y + 5, ts - 10, ts - 10);
+        c.restore();
+        // a little printed tick in the corner
+        c.strokeStyle = K;
+        c.lineWidth = 3;
+        c.lineCap = 'round';
+        c.beginPath();
+        c.moveTo(x + 11, y + 19);
+        c.lineTo(x + 16, y + 24);
+        c.lineTo(x + 26, y + 12);
+        c.stroke();
       } else {
-        c.fillStyle = 'rgba(10,5,25,.18)';
-        c.fillRect(x + 1, y + 1, ts - 2, ts - 2);
-        // a tiny hint: which way this tile belongs
+        const scr = this.screenFor(ts);
+        if (scr) c.drawImage(scr as unknown as CanvasImageSource, 0, 0, sz * 2, sz * 2, ox, oy, sz, sz);
+        // a hint: which way this tile belongs, as an ink arrow on a paper disc
         const tp = slotOf(tile).p;
         if (tp !== seat) {
-          const dir = tp < seat ? -1 : 1, ax = x + ts / 2 + dir * ts * 0.36, ay = y + ts - 14;
-          c.fillStyle = 'rgba(255,255,255,.75)';
+          const dir = tp < seat ? -1 : 1, ax = x + ts / 2 + dir * ts * 0.34, ay = y + ts - 16;
+          c.fillStyle = PRINT.paper;
+          c.beginPath();
+          c.arc(ax, ay, 10, 0, TAU);
+          c.fill();
+          c.fillStyle = K;
           c.beginPath();
           c.moveTo(ax + dir * 7, ay);
           c.lineTo(ax - dir * 4, ay - 6);
@@ -555,37 +716,54 @@ class MosaicView implements View {
         }
       }
     }
-    // edges: drop zones toward the neighbours
+    // edges: drop zones toward the neighbours, a printed bar that thickens and turns pink when you hold a tile there
     for (const [side, ok] of [[-1, seat > 0], [1, seat < n - 1]] as const) {
       if (!ok) continue;
-      const ex = side < 0 ? 0 : w - 6, hot = this.drag && (side < 0 ? this.drag.x < 40 : this.drag.x > w - 40);
-      c.fillStyle = hot ? 'rgba(255,210,63,.6)' : 'rgba(255,255,255,.12)';
-      c.fillRect(ex, gy, 6, ts * TR);
-      if (hot) glow(c, side < 0 ? 0 : w, this.drag!.y, 80, '#FFD23F', 0.6);
+      const hot = this.drag && (side < 0 ? this.drag.x < 40 : this.drag.x > w - 40), bw2 = hot ? 14 : 6;
+      const ex = side < 0 ? 0 : w - bw2;
+      c.fillStyle = hot ? PRINT.pink : K;
+      c.fillRect(ex, gy, bw2, ts * TR);
+      if (hot) {
+        c.fillStyle = PRINT.yellow;
+        c.fillRect(side < 0 ? bw2 : w - bw2 - 6, this.drag!.y - 30, 6, 60);
+      }
     }
     if (this.drag) {
       const d = this.drag, x = d.x - d.dx, y = d.y - d.dy;
+      // lifted tile: a hard pink plate shadow, no blur
       c.save();
-      c.shadowColor = 'rgba(0,0,0,.5)';
-      c.shadowBlur = 20;
-      c.shadowOffsetY = 8;
-      this.tile(c, s.tiles[d.slot], x - 4, y - 4, ts + 8, n);
+      c.globalCompositeOperation = 'multiply';
+      c.fillStyle = PRINT.pink;
+      c.fillRect(x + 6, y + 8, ts + 8, ts + 8);
       c.restore();
+      this.tile(c, s.tiles[d.slot], x - 4, y - 4, ts + 8, n);
       if (s.tiles[d.slot] === s.gold) this.goldMark(c, x - 4, y - 4, ts + 8, t, false);
-      c.strokeStyle = '#fff';
+      c.strokeStyle = K;
       c.lineWidth = 3;
       c.strokeRect(x - 4, y - 4, ts + 8, ts + 8);
-      if (d.x < 40 && seat > 0) text(c, '‹ slide to next phone', 12, gy - 14, 12, '#FFD23F', { align: 'left', weight: 600 });
-      if (d.x > w - 40 && seat < n - 1) text(c, 'slide to next phone ›', w - 12, gy - 14, 12, '#FFD23F', { align: 'right', weight: 600 });
+      if (d.x < 40 && seat > 0) say(c, '‹ slide to next phone', 12, gy - 14, 13, PRINT.pink, { font: ROUND, align: 'left', caps: false });
+      if (d.x > w - 40 && seat < n - 1) say(c, 'slide to next phone ›', w - 12, gy - 14, 13, PRINT.pink, { font: ROUND, align: 'right', caps: false });
     }
     this.pops = this.pops.filter((p) => t - p.at < 1);
     for (const p of this.pops) {
-      const k = t - p.at;
-      text(c, p.txt, p.x, p.y - k * 40, 22, rgba(p.col, 1 - k), { weight: 700, shadow: true });
+      const k = t - p.at, land = k < 0.15 ? 1.5 - (k / 0.15) * 0.5 : 1, a = k > 0.7 ? 1 - (k - 0.7) / 0.3 : 1;
+      c.save();
+      c.globalAlpha = a;
+      c.translate(p.x, p.y - k * 30);
+      c.scale(land, land);
+      say(c, p.txt, 0, 0, 24, p.col, { font: ROUND, caps: false, shadow: PRINT.ink, dx: 2 });
+      c.restore();
     }
-    if (s.pause) text(c, 'Next picture coming…', w / 2, gy + (ts * TR) / 2, 20, '#fff', { weight: 700, shadow: true });
-    vignette(c, w, h, 0.25);
-    banner(c, w, h * 0.9, this.bannerText, (t - this.bannerAt) / 1.6, '#fff', 30);
+    if (s.pause) {
+      const cy = gy + (ts * TR) / 2;
+      c.fillStyle = PRINT.paper;
+      c.fillRect(w / 2 - 120, cy - 24, 240, 48);
+      c.strokeStyle = K;
+      c.lineWidth = 2;
+      c.strokeRect(w / 2 - 120, cy - 24, 240, 48);
+      say(c, 'next picture coming…', w / 2, cy, 20, PRINT.pink, { font: ROUND, caps: false, shadow: PRINT.blue, dx: 2 });
+    }
+    banner(c, w, h * 0.9, this.bannerText, (t - this.bannerAt) / 1.6, K, 30);
     void dt;
   }
 }

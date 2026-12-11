@@ -2,7 +2,8 @@
 // two flippers and your drain. Balls roll from screen to screen; let one through your flippers and
 // you lose a life. Bumpers fire them across onto your rivals. Last phone standing wins.
 
-import { TAU, bg, clamp, glow, hash, rgba, rr, shade, text, vignette, type C2D } from '../render/draw.ts';
+import { TAU, clamp, type C2D } from '../render/draw.ts';
+import { HEAD, SHAPES, block, circlePath, cut, disc, ink, paper, say } from '../render/theme.ts';
 import { type GameDef, type HostApi, type HostGame, type Rank, type View, type ViewCtx } from './api.ts';
 import { DELAY, Interp, banner, lerpById, playerById, pointer, timeBar } from './kit.ts';
 
@@ -250,6 +251,12 @@ class PinballHost implements HostGame {
 }
 
 const me = (ctx: ViewCtx) => playerById(ctx, ctx.me).color;
+/** Trim a name to fit width w in the current font. */
+function fit(c: C2D, s: string, w: number): string {
+  let t = s.toUpperCase();
+  while (t.length > 1 && c.measureText(t).width > w) t = t.slice(0, -1);
+  return t;
+}
 
 class PinballView implements View {
   private ctx!: ViewCtx;
@@ -272,7 +279,7 @@ class PinballView implements View {
   private trails = new Map<number, { x: number; y: number }[]>();
   private lampAt = -9;
 
-  /** The table's printed art, drawn once per screen size: a deep field, a big star target and lane arrows. */
+  /** The table's printed art, drawn once per screen size: paper ground, big Bauhaus targets and lane arrows. */
   private paint(w: number, h: number, col: string): HTMLCanvasElement | null {
     const key = `${w}x${h}:${col}:${this.ctx.seat}`;
     if (this.tableKey === key) return this.table;
@@ -283,67 +290,61 @@ class PinballView implements View {
     const c = cv.getContext('2d') as unknown as C2D | null;
     if (!c) return null;
     c.scale(d, d);
-    const Y = (y: number) => this.oy + y * this.sy, cx = w / 2;
-    bg(c, w, h, '#16305c', '#0b1634', '#04060f');
-    // soft light pools under the bumpers and over the drain
-    for (const [bx, by] of BUMPERS) glow(c, bx * w, Y(by), w * 0.32, '#00F5D4', 0.12);
-    glow(c, cx, Y(PIV_Y), w * 0.5, col, 0.18);
-    // printed star target in the middle of the table
+    const Y = (y: number) => this.oy + y * this.sy, cx = w / 2, mine = ink(col);
+    paper(c, w, h, SHAPES.paper);
+    // big printed half-circle behind the bumpers, a quarter-circle in each top corner
     c.save();
-    c.translate(cx, Y(0.78));
-    for (let r = 4; r >= 1; r--) {
-      c.beginPath();
-      c.arc(0, 0, r * w * 0.09, 0, TAU);
-      c.strokeStyle = `rgba(155,93,229,${0.05 + r * 0.025})`;
-      c.lineWidth = r === 4 ? 3 : 1.5;
-      c.stroke();
-    }
-    c.rotate(-Math.PI / 2);
     c.beginPath();
-    for (let k = 0; k < 10; k++) {
-      const rad = (k % 2 ? 0.07 : 0.17) * w, a = (k / 10) * TAU;
-      c.lineTo(Math.cos(a) * rad, Math.sin(a) * rad);
-    }
+    c.arc(cx, Y(0.55), w * 0.34, Math.PI, 0);
     c.closePath();
-    c.fillStyle = 'rgba(155,93,229,.16)';
+    c.fillStyle = '#E9E1D2';
+    c.fill();
+    c.beginPath();
+    c.arc(0, this.oy, w * 0.2, 0, Math.PI / 2);
+    c.lineTo(0, this.oy);
+    c.fillStyle = SHAPES.pink;
+    c.fill();
+    c.beginPath();
+    c.arc(w, this.oy, w * 0.2, Math.PI / 2, Math.PI);
+    c.lineTo(w, this.oy);
+    c.fillStyle = SHAPES.mint;
     c.fill();
     c.restore();
-    // fine dust
-    for (let k = 0; k < 90; k++) {
-      const x = hash(k * 3 + 1) * w, y = this.oy + hash(k * 7 + 2) * (h - this.oy);
-      c.fillStyle = `rgba(200,230,255,${0.05 + hash(k) * 0.2})`;
-      c.fillRect(x, y, 1.2, 1.2);
-    }
-    // perspective lines down to the drain
-    c.strokeStyle = 'rgba(76,201,240,.07)';
-    c.lineWidth = 1;
-    for (let k = -6; k <= 6; k++) {
-      c.beginPath();
-      c.moveTo(cx + k * w * 0.16, this.oy);
-      c.lineTo(cx + k * w * 0.05, h);
+    // a chunky printed target in the middle: rings, a cross bar and a solid centre
+    const ty = Y(0.74), R = w * 0.11;
+    for (const [r, f] of [[1, SHAPES.sun], [0.68, SHAPES.paper], [0.38, mine]] as const) {
+      circlePath(c, cx, ty, R * r);
+      c.fillStyle = f;
+      c.fill();
+      c.lineWidth = 4;
+      c.strokeStyle = SHAPES.ink;
       c.stroke();
     }
-    for (let k = 1; k < 9; k++) {
-      const y = this.oy + (h - this.oy) * Math.pow(k / 9, 1.3);
-      c.beginPath();
-      c.moveTo(0, y);
-      c.lineTo(w, y);
-      c.stroke();
-    }
-    // inlane arrows above the flippers, printed in my colour
+    c.fillStyle = SHAPES.ink;
+    c.fillRect(cx - R * 1.35, ty - 2, R * 0.3, 4);
+    c.fillRect(cx + R * 1.05, ty - 2, R * 0.3, 4);
+    // triangles pointing to the drain, in my colour, with outlines
     for (const side of [-1, 1]) {
       for (let k = 0; k < 3; k++) {
-        const x = cx + side * w * 0.32, y = Y(GUIDE_Y - 0.28 + k * 0.08);
+        const x = cx + side * w * 0.3, y = Y(GUIDE_Y - 0.3 + k * 0.09), s = 9;
         c.beginPath();
-        c.moveTo(x - 10, y - 5);
-        c.lineTo(x, y + 4);
-        c.lineTo(x + 10, y - 5);
-        c.strokeStyle = rgba(col, 0.25 + k * 0.12);
-        c.lineWidth = 3;
-        c.lineCap = 'round';
+        c.moveTo(x - s, y - s * 0.6);
+        c.lineTo(x + s, y - s * 0.6);
+        c.lineTo(x, y + s * 0.7);
+        c.closePath();
+        c.fillStyle = k === 2 ? mine : SHAPES.paper;
+        c.fill();
+        c.lineWidth = 2.5;
+        c.strokeStyle = SHAPES.ink;
         c.lineJoin = 'round';
         c.stroke();
       }
+    }
+    // a band of bars at the top edge, where balls cross between phones
+    const bw = w / 12;
+    for (let k = 0; k < 12; k++) {
+      c.fillStyle = k % 2 ? SHAPES.ink : SHAPES.paper;
+      c.fillRect(k * bw, this.oy - 6, bw, 6);
     }
     this.table = cv;
     this.tableKey = key;
@@ -386,7 +387,7 @@ class PinballView implements View {
       this.lampAt = this.t;
       if (mine) {
         const [bx, by] = BUMPERS[e.k];
-        ctx.fx.burst(bx * this.sx, this.oy + by * this.sy, '#00F5D4', 10, 200);
+        ctx.fx.burst(bx * this.sx, this.oy + by * this.sy, SHAPES.sun, 10, 200);
         ctx.sound.bounce();
       }
     } else if (e.e === 'flip' && mine) ctx.sound.hit();
@@ -413,7 +414,7 @@ class PinballView implements View {
       this.bannerText = `Multiball! ${e.nb} balls`;
       this.bannerAt = this.t;
       ctx.sound.coin();
-      ctx.fx.flash('#00F5D4', 0.2);
+      ctx.fx.flash(SHAPES.sun, 0.2);
     } else if (e.e === 'sudden') {
       this.bannerText = 'Sudden death: drains cost 2';
       this.bannerAt = this.t;
@@ -438,160 +439,136 @@ class PinballView implements View {
     this.sy = Math.min(w, (h - 70) / H);
     this.oy = h - this.sy * H;
     const X = (x: number) => (x - seat) * this.sx, Y = (y: number) => this.oy + y * this.sy;
+    const mine = ink(me.color), K = SHAPES.ink;
     const art = this.paint(w, h, me.color);
     if (art) c.drawImage(art as unknown as CanvasImageSource, 0, 0, w, h);
-    else bg(c, w, h, '#16305c', '#0b1634', '#04060f');
-    // big seat number printed under the glass
-    text(c, `P${seat + 1}`, w / 2, Y(1.36), Math.min(90, w * 0.22), rgba(me.color, 0.16), { weight: 700 });
-    // chase lamps: an arc over the bumpers, and arrows pointing to the neighbours' phones
+    else paper(c, w, h, SHAPES.paper, false);
+    // big seat number printed on the table
+    say(c, `P${seat + 1}`, w / 2, Y(1.2), Math.min(96, w * 0.24), '#E3DACA');
+    // lamps: flat outlined circles over the bumpers that flip colour; chase arrows to the neighbours
     const lampHot = t - this.lampAt < 0.6;
     for (let k = 0; k < 9; k++) {
       const a = Math.PI + (k / 8) * Math.PI, x = w / 2 + Math.cos(a) * w * 0.36, y = Y(0.62) + Math.sin(a) * w * 0.3;
       const on = lampHot ? (Math.floor(t * 14) + k) % 2 === 0 : Math.floor(t * 6) % 9 === k || Math.floor(t * 6 + 4) % 9 === k;
-      if (on) glow(c, x, y, 13, '#FFD23F', 0.6);
-      c.fillStyle = on ? '#FFE680' : 'rgba(255,210,63,.18)';
-      c.beginPath();
-      c.arc(x, y, 3.5, 0, TAU);
+      circlePath(c, x, y, on ? 6 : 5);
+      c.fillStyle = on ? (lampHot ? SHAPES.tomato : SHAPES.sun) : SHAPES.paper;
       c.fill();
+      c.lineWidth = 2.5;
+      c.strokeStyle = K;
+      c.stroke();
     }
     for (const side of [-1, 1] as const) {
       if ((side < 0 && seat === 0) || (side > 0 && seat === n - 1)) continue;
       for (let k = 0; k < 3; k++) {
-        const on = Math.floor(t * 5) % 3 === k, x = side < 0 ? 16 + k * 10 : w - 16 - k * 10, y = Y(0.3);
+        const on = Math.floor(t * 5) % 3 === k, x = side < 0 ? 16 + k * 11 : w - 16 - k * 11, y = Y(0.3);
         c.beginPath();
-        c.moveTo(x + side * -4, y - 7);
-        c.lineTo(x + side * 4, y);
-        c.lineTo(x + side * -4, y + 7);
-        c.strokeStyle = on ? '#fff' : 'rgba(255,255,255,.22)';
+        c.moveTo(x + side * -5, y - 8);
+        c.lineTo(x + side * 5, y);
+        c.lineTo(x + side * -5, y + 8);
+        c.closePath();
+        c.fillStyle = on ? SHAPES.cobalt : SHAPES.paper;
+        c.fill();
+        c.strokeStyle = K;
         c.lineWidth = 2.5;
-        c.lineCap = 'round';
+        c.lineJoin = 'round';
         c.stroke();
       }
     }
     if (!s) return;
     const alive = s.lives[seat] > 0;
-    // my drain glows in my colour
-    const dg = c.createLinearGradient(0, Y(PIV_Y), 0, h);
-    dg.addColorStop(0, rgba(me.color, 0));
-    dg.addColorStop(1, rgba(me.color, alive ? 0.45 : 0.1));
-    c.fillStyle = dg;
-    c.fillRect(X(seat + 0.2), Y(PIV_Y), this.sx * 0.6, h - Y(PIV_Y));
-    // rails
-    const rail = (ax: number, ay: number, bx: number, by: number, col = '#4CC9F0') => {
-      c.save();
-      c.shadowColor = col;
-      c.shadowBlur = 12;
+    // my drain: a flat block of my colour with black diagonal bars
+    const dx0 = X(seat + 0.2), dw = this.sx * 0.6, dy0 = Y(PIV_Y) + 6;
+    c.save();
+    c.beginPath();
+    c.rect(dx0, dy0, dw, h - dy0);
+    c.fillStyle = alive ? mine : '#D9D1C2';
+    c.fill();
+    c.clip();
+    c.strokeStyle = alive ? 'rgba(20,20,20,.22)' : 'rgba(20,20,20,.12)';
+    c.lineWidth = 6;
+    for (let x = dx0 - h; x < dx0 + dw + h; x += 22) {
+      c.beginPath();
+      c.moveTo(x + ((t * 20) % 22), dy0);
+      c.lineTo(x + ((t * 20) % 22) + (h - dy0), h);
+      c.stroke();
+    }
+    c.restore();
+    // rails: thick black bars
+    const rail = (ax: number, ay: number, bx: number, by: number, col = K, lw = 7) => {
       c.strokeStyle = col;
-      c.lineWidth = 5;
+      c.lineWidth = lw;
       c.lineCap = 'round';
       c.beginPath();
       c.moveTo(X(ax), Y(ay));
       c.lineTo(X(bx), Y(by));
       c.stroke();
-      c.restore();
     };
     rail(seat, GUIDE_Y, seat + 0.2, PIV_Y);
     rail(seat + 1, GUIDE_Y, seat + 0.8, PIV_Y);
-    if (seat === 0) rail(0, 0, 0, GUIDE_Y, '#9B5DE5');
-    if (seat === n - 1) rail(n, 0, n, GUIDE_Y, '#9B5DE5');
-    rail(seat, 0, seat + 1, 0, '#9B5DE5');
-    if (!alive) rail(seat + 0.2, PIV_Y, seat + 0.8, PIV_Y, '#888');
-    // bumpers: metal base, coloured skirt, a cap with a star, a ring of light that spins faster when hit
+    if (seat === 0) rail(0, 0, 0, GUIDE_Y, K, 10);
+    if (seat === n - 1) rail(n, 0, n, GUIDE_Y, K, 10);
+    rail(seat, 0, seat + 1, 0, K, 5);
+    if (!alive) rail(seat + 0.2, PIV_Y, seat + 0.8, PIV_Y, '#9A9286', 6);
+    // bumpers: outlined discs with hard shadows; a hit presses the disc into the page and flips its colour
+    const BCOL = [SHAPES.tomato, SHAPES.cobalt, SHAPES.mint];
     BUMPERS.forEach(([bx, by, r], k) => {
       const since = t - (this.bumpFlash.get(k) ?? -9), lit = s.hit[seat * BUMPERS.length + k] || since < 0.15;
-      const x = X(seat + bx), y = Y(by), R = r * this.sx * (lit ? 1.08 : 1);
-      glow(c, x, y, R * (lit ? 3.2 : 2.2), '#00F5D4', lit ? 0.95 : 0.4);
-      if (since < 0.5) {
-        c.beginPath();
-        c.arc(x, y, R * (1.1 + since * 3), 0, TAU);
-        c.strokeStyle = `rgba(0,245,212,${0.7 * (1 - since / 0.5)})`;
-        c.lineWidth = 4;
+      const pop = since < 0.4 ? 1 + 0.12 * Math.sin((since / 0.4) * Math.PI) * (1 - since / 0.4) : 1;
+      const x = X(seat + bx), y = Y(by), R = r * this.sx * pop, base = BCOL[k % BCOL.length];
+      if (since < 0.45) {
+        const q = since / 0.45;
+        circlePath(c, x, y, R * (1.25 + q * 0.9));
+        c.strokeStyle = K;
+        c.lineWidth = 5 * (1 - q) + 1;
         c.stroke();
       }
-      c.fillStyle = 'rgba(0,0,0,.4)';
+      const sh = lit ? 2 : 6;
+      c.save();
+      if (lit) c.translate(3, 3);
+      disc(c, x, y, R * 1.12, SHAPES.paper, 5, sh);
+      disc(c, x, y, R * 0.86, lit ? SHAPES.sun : base, 4, 0);
+      // a slow turning half-disc cap: Bauhaus quarter turns, faster when hit
+      const spin = t * (lit ? 8 : 0.8) + k;
       c.beginPath();
-      c.ellipse(x + 3, y + R * 0.35, R * 1.12, R * 0.95, 0, 0, TAU);
+      c.arc(x, y, R * 0.42, spin, spin + Math.PI);
+      c.closePath();
+      c.fillStyle = K;
       c.fill();
-      const base = c.createLinearGradient(x, y - R * 1.15, x, y + R * 1.15);
-      base.addColorStop(0, '#e9f1ff');
-      base.addColorStop(0.5, '#7d8aa3');
-      base.addColorStop(1, '#2b3446');
-      c.fillStyle = base;
-      c.beginPath();
-      c.arc(x, y, R * 1.15, 0, TAU);
-      c.fill();
-      const sk = c.createRadialGradient(x - R * 0.3, y - R * 0.35, 1, x, y, R);
-      sk.addColorStop(0, lit ? '#ffffff' : '#8ffbea');
-      sk.addColorStop(0.55, lit ? '#7ff8e7' : '#14c9b4');
-      sk.addColorStop(1, '#06665c');
-      c.fillStyle = sk;
-      c.beginPath();
-      c.arc(x, y, R, 0, TAU);
-      c.fill();
-      // spinning lights on the rim
-      const spin = t * (lit ? 9 : 1.6) + k;
-      for (let j = 0; j < 8; j++) {
-        const a = spin + (j / 8) * TAU;
-        c.fillStyle = j % 2 ? 'rgba(255,255,255,.35)' : '#fff';
+      circlePath(c, x, y, R * 0.42);
+      c.lineWidth = 3;
+      c.strokeStyle = K;
+      c.stroke();
+      // rim studs
+      for (let j = 0; j < 6; j++) {
+        const a = -spin * 0.5 + (j / 6) * TAU;
+        c.fillStyle = K;
         c.beginPath();
-        c.arc(x + Math.cos(a) * R * 0.82, y + Math.sin(a) * R * 0.82, R * 0.07, 0, TAU);
+        c.arc(x + Math.cos(a) * R * 0.99, y + Math.sin(a) * R * 0.99, R * 0.06, 0, TAU);
         c.fill();
       }
-      // star cap
-      c.save();
-      c.translate(x, y);
-      c.rotate(-Math.PI / 2);
-      c.beginPath();
-      for (let j = 0; j < 10; j++) {
-        const rad = (j % 2 ? 0.22 : 0.48) * R, a = (j / 10) * TAU;
-        c.lineTo(Math.cos(a) * rad, Math.sin(a) * rad);
-      }
-      c.closePath();
-      c.fillStyle = lit ? '#FFD23F' : 'rgba(255,255,255,.92)';
-      c.fill();
       c.restore();
-      c.fillStyle = 'rgba(255,255,255,.55)';
-      c.beginPath();
-      c.ellipse(x - R * 0.35, y - R * 0.45, R * 0.28, R * 0.14, -0.5, 0, TAU);
-      c.fill();
     });
-    // flippers (mine, plus a peek at the neighbours' edges isn't needed: they're off screen)
+    // flippers: black-outlined bars in my colour, lifted off the page
     if (alive)
       for (const side of [0, 1] as const) {
         const a = s.fl[seat * 2 + side], [ax, ay, ex, ey] = flipperEnds(seat, side, a);
         const x0 = X(ax), y0 = Y(ay), x1 = X(ex), y1 = Y(ey), thick = FTHICK * 2 * this.sx;
+        const len = Math.hypot(x1 - x0, y1 - y0), ang = Math.atan2(y1 - y0, x1 - x0), held = side ? this.R.size : this.L.size;
         c.save();
-        c.lineCap = 'round';
-        c.strokeStyle = 'rgba(0,0,0,.45)';
-        c.lineWidth = thick;
+        c.translate(x0, y0);
+        c.rotate(ang);
         c.beginPath();
-        c.moveTo(x0 + 3, y0 + 5);
-        c.lineTo(x1 + 3, y1 + 5);
-        c.stroke();
-        c.shadowColor = me.color;
-        c.shadowBlur = this.L.size || this.R.size ? 26 : 14;
-        c.strokeStyle = me.color;
-        c.beginPath();
-        c.moveTo(x0, y0);
-        c.lineTo(x1, y1);
-        c.stroke();
-        c.shadowBlur = 0;
-        c.strokeStyle = 'rgba(255,255,255,.45)';
-        c.lineWidth = thick * 0.28;
-        c.beginPath();
-        c.moveTo(x0, y0 - thick * 0.22);
-        c.lineTo(x1, y1 - thick * 0.22);
-        c.stroke();
+        c.moveTo(0, -thick * 0.62);
+        c.lineTo(len, -thick * 0.3);
+        c.arc(len, 0, thick * 0.3, -Math.PI / 2, Math.PI / 2);
+        c.lineTo(0, thick * 0.62);
+        c.arc(0, 0, thick * 0.62, Math.PI / 2, -Math.PI / 2);
+        c.closePath();
+        cut(c, mine, { line: 4, shadow: held ? 2 : 5 });
         c.restore();
-        const cap = c.createRadialGradient(x0 - 3, y0 - 3, 1, x0, y0, FTHICK * this.sx * 0.75);
-        cap.addColorStop(0, '#ffffff');
-        cap.addColorStop(1, shade(me.color, 0.45));
-        c.fillStyle = cap;
-        c.beginPath();
-        c.arc(x0, y0, FTHICK * this.sx * 0.75, 0, TAU);
-        c.fill();
+        disc(c, x0, y0, thick * 0.26, SHAPES.paper, 3, 0);
       }
-    // balls
+    // balls: white discs with an outline and a hard shadow; the trail is a row of shrinking ink dots
     const it = this.interp.at(now - DELAY);
     if (it) {
       const balls = lerpById(it.a.balls, it.b.balls, clamp(it.k, 0, 1.4), ['x', 'y']);
@@ -604,66 +581,82 @@ class PinballView implements View {
         const x = X(b.x), y = Y(b.y), R = BALL * this.sx;
         const tr = this.trails.get(b.id) ?? [];
         tr.push({ x: b.x, y: b.y });
-        if (tr.length > 10) tr.shift();
+        if (tr.length > 8) tr.shift();
         this.trails.set(b.id, tr);
+        c.fillStyle = K;
         tr.forEach((p, k) => {
+          if (k % 2) return;
           const a = (k + 1) / tr.length;
-          c.fillStyle = `rgba(160,235,255,${0.28 * a})`;
           c.beginPath();
-          c.arc(X(p.x), Y(p.y), R * (0.35 + 0.6 * a), 0, TAU);
+          c.arc(X(p.x), Y(p.y), R * 0.28 * a, 0, TAU);
           c.fill();
         });
-        glow(c, x, y, R * 3, '#ffffff', 0.35);
-        const g = c.createRadialGradient(x - R * 0.35, y - R * 0.4, 1, x, y, R);
-        g.addColorStop(0, '#ffffff');
-        g.addColorStop(0.5, '#cfd8e6');
-        g.addColorStop(1, '#5d6b82');
-        c.fillStyle = g;
+        disc(c, x, y, R, '#FFFFFF', 3, 3);
         c.beginPath();
-        c.arc(x, y, R, 0, TAU);
-        c.fill();
+        c.arc(x, y, R * 0.55, Math.PI * 1.1, Math.PI * 1.6);
+        c.strokeStyle = K;
+        c.lineWidth = 2;
+        c.stroke();
       }
-      // balls about to arrive from a neighbour
+      // balls about to arrive from a neighbour: a black triangle at the edge that grows as it nears
       for (const b of balls) {
         const off = b.x < seat ? seat - b.x : b.x > seat + 1 ? b.x - seat - 1 : 0;
-        if (off > 0 && off < 0.6) glow(c, b.x < seat ? 0 : w, Y(b.y), 40 * (1 - off / 0.6), '#ffffff', 0.5);
+        if (off > 0 && off < 0.6) {
+          const ex = b.x < seat ? 0 : w, sd = b.x < seat ? 1 : -1, sz = 22 * (1 - off / 0.6) + 6, y = Y(b.y);
+          c.beginPath();
+          c.moveTo(ex, y - sz);
+          c.lineTo(ex + sd * sz, y);
+          c.lineTo(ex, y + sz);
+          c.closePath();
+          c.fillStyle = SHAPES.sun;
+          c.fill();
+          c.lineWidth = 3;
+          c.strokeStyle = K;
+          c.stroke();
+        }
       }
     }
-    // HUD: everyone's lives
-    timeBar(c, w, (s.ends - now) / (s.sd > 1 ? 25000 : ROUND_MS), s.sd ? '#FF4D6D' : '#4CC9F0');
+    // tap halves: the pressed half darkens a little
+    if (alive) {
+      c.fillStyle = 'rgba(20,20,20,.06)';
+      if (this.L.size) c.fillRect(0, Y(PIV_Y) - 40, w / 2, h);
+      if (this.R.size) c.fillRect(w / 2, Y(PIV_Y) - 40, w / 2, h);
+      say(c, 'tap left', w * 0.25, h - 16, 13, alive ? '#FFFFFF' : K);
+      say(c, 'tap right', w * 0.75, h - 16, 13, '#FFFFFF');
+    } else {
+      block(c, w / 2 - 130, Y(1.2) - 22, 260, 44, SHAPES.paper, 4, 4, 5);
+      say(c, 'Knocked out: watch the others', w / 2, Y(1.2), 17, K);
+    }
+    // HUD: a strip of cut cards, one per phone, with lives as outlined discs
+    timeBar(c, w, (s.ends - now) / (s.sd > 1 ? 25000 : ROUND_MS), s.sd ? SHAPES.tomato : SHAPES.cobalt);
     ctx.players.forEach((p, i) => {
-      const cw = w / n, x = cw * i + cw / 2, pl = playerById(ctx, p.id), mine = i === seat;
-      if (mine) {
-        rr(c, x - cw / 2 + 3, 10, cw - 6, 46, 12);
-        c.fillStyle = rgba(pl.color, 0.2);
-        c.fill();
-      }
-      text(c, pl.name, x, 24, 12, s.lives[i] > 0 ? '#fff' : 'rgba(255,255,255,.35)', { weight: mine ? 700 : 500, max: cw - 8 });
+      const cw = w / n, x = cw * i + cw / 2, pl = playerById(ctx, p.id), mineCard = i === seat, out = s.lives[i] <= 0;
+      block(c, x - cw / 2 + 4, 10, cw - 8, s.ko?.[i] ? 60 : 46, mineCard ? ink(pl.color) : SHAPES.paper, 4, mineCard ? 3 : 2, mineCard ? 4 : 2);
+      c.save();
+      c.font = `700 13px ${HEAD}`;
+      say(c, fit(c, pl.name, cw - 14), x, 23, 13, out ? '#9A9286' : mineCard ? '#FFFFFF' : K);
+      c.restore();
       for (let k = 0; k < LIVES; k++) {
-        c.fillStyle = k < s.lives[i] ? pl.color : 'rgba(255,255,255,.12)';
-        c.beginPath();
-        c.arc(x + (k - (LIVES - 1) / 2) * 11, 44, 4, 0, TAU);
+        circlePath(c, x + (k - (LIVES - 1) / 2) * 12, 41, 4.2);
+        c.fillStyle = k < s.lives[i] ? (mineCard ? '#FFFFFF' : ink(pl.color)) : 'transparent';
         c.fill();
+        c.lineWidth = 1.8;
+        c.strokeStyle = K;
+        c.stroke();
       }
-      if (s.ko?.[i]) text(c, `${s.ko[i]} knock${s.ko[i] > 1 ? 's' : ''}`, x, 64, 10, 'rgba(255,255,255,.6)', { max: cw - 6 });
+      if (s.ko?.[i]) say(c, `${s.ko[i]} knock${s.ko[i] > 1 ? 's' : ''}`, x, 58, 11, mineCard ? '#FFFFFF' : K);
     });
     if (s.sd && !s.over) {
       const p = 0.5 + 0.5 * Math.sin(t * 8);
-      text(c, s.sd > 1 ? 'OVERTIME' : 'SUDDEN DEATH', w / 2, 86, 15, rgba('#FF4D6D', 0.6 + 0.4 * p), { weight: 700, shadow: true });
-      c.strokeStyle = rgba('#FF4D6D', 0.25 + 0.25 * p);
-      c.lineWidth = 4;
-      c.strokeRect(2, 2, w - 4, h - 4);
-    } else if (s.nb > 1) text(c, `${s.nb} balls`, w / 2, 86, 12, 'rgba(255,255,255,.45)', { weight: 600 });
-    if (alive) {
-      c.fillStyle = this.L.size ? 'rgba(255,255,255,.08)' : 'rgba(0,0,0,0)';
-      c.fillRect(0, Y(PIV_Y) - 40, w / 2, h);
-      c.fillStyle = this.R.size ? 'rgba(255,255,255,.08)' : 'rgba(0,0,0,0)';
-      c.fillRect(w / 2, Y(PIV_Y) - 40, w / 2, h);
-      text(c, 'tap left', w * 0.25, h - 16, 11, 'rgba(255,255,255,.35)');
-      text(c, 'tap right', w * 0.75, h - 16, 11, 'rgba(255,255,255,.35)');
-    } else text(c, 'Knocked out: watch the others', w / 2, Y(1.2), 16, '#fff', { weight: 600, shadow: true });
-    vignette(c, w, h, 0.35);
-    banner(c, w, Y(0.75) * 2, this.bannerText, (t - this.bannerAt) / 1.4, '#fff', 28);
+      c.font = `700 16px ${HEAD}`;
+      const lab = s.sd > 1 ? 'OVERTIME' : 'SUDDEN DEATH', tw = c.measureText(lab).width + 22;
+      block(c, w / 2 - tw / 2, 76, tw, 24, SHAPES.tomato, 3, 3, 3 + p * 2);
+      say(c, lab, w / 2, 88.5, 16, '#FFFFFF');
+      c.strokeStyle = SHAPES.tomato;
+      c.lineWidth = 6;
+      c.strokeRect(3, 3, w - 6, h - 6);
+    } else if (s.nb > 1) say(c, `${s.nb} balls`, w / 2, 86, 14, K);
+    banner(c, w, Y(0.75) * 2, this.bannerText, (t - this.bannerAt) / 1.4, K, 28);
     void dt;
   }
 }

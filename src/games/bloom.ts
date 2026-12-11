@@ -2,13 +2,14 @@
 // and spread to the empty tiles next to them. Clashes go sun > leaf > rain > sun. Most tiles wins.
 // Taking a rival's tile is a takeover: their linked patch of that type flips too. The leader plants one seed fewer.
 
-import { TAU, bg, blob, clamp, easeBack, glow, hash, mix, rgba, rr, shade, stars, text, vignette, type C2D } from '../render/draw.ts';
+import { TAU, clamp, easeBack, easeOut, mix, type C2D } from '../render/draw.ts';
+import { HEAD, SHAPES, chap, circlePath, cut, ink, paper, rectPath, say } from '../render/theme.ts';
 import { rankByScore, type GameDef, type HostApi, type HostGame, type View, type ViewCtx, tieLine } from './api.ts';
-import { banner, playerById, pointer, scoreRow, timeBar } from './kit.ts';
+import { playerById, pointer, scoreRow } from './kit.ts';
 
 const WAVES = 6, PLANT_MS = 9000, BLOOM_MS = 3200, MAX_SEEDS = 3, TAKEOVER_MAX = 6;
 export const SUN = 0, LEAF = 1, RAIN = 2;
-const TYPE_COL = ['#FFD23F', '#3DDC97', '#4CC9F0'];
+const TYPE_COL = [SHAPES.sun, SHAPES.mint, SHAPES.cobalt];
 const TYPE_NAME = ['Sun', 'Leaf', 'Rain'];
 /** Does type a beat type b? sun > leaf > rain > sun */
 export const beats = (a: number, b: number) => (a === SUN && b === LEAF) || (a === LEAF && b === RAIN) || (a === RAIN && b === SUN);
@@ -175,68 +176,124 @@ class BloomHost implements HostGame {
 export function flower(c: C2D, x: number, y: number, r: number, type: number, g: number, t: number): void {
   if (g <= 0) return;
   const s = r * easeBack(g);
+  const lw = Math.max(2, s * 0.09), sh = Math.max(2, s * 0.1);
   c.save();
   c.translate(x, y);
-  const sway = Math.sin(t * 2 + x * 0.05) * 0.08;
-  c.rotate(sway);
+  c.rotate(Math.sin(t * 2 + x * 0.05) * 0.05);
+  c.lineJoin = 'round';
   if (type === SUN) {
-    for (let i = 0; i < 10; i++) {
-      c.save();
-      c.rotate((i / 10) * TAU + t * 0.3);
-      c.fillStyle = i % 2 ? '#FFD23F' : '#FF9F1C';
-      c.beginPath();
-      c.ellipse(0, -s * 0.55, s * 0.18, s * 0.38, 0, 0, TAU);
-      c.fill();
-      c.restore();
-    }
-    const g2 = c.createRadialGradient(-s * 0.1, -s * 0.1, 1, 0, 0, s * 0.35);
-    g2.addColorStop(0, '#a0522d');
-    g2.addColorStop(1, '#5a2a10');
-    c.fillStyle = g2;
+    // circle-sun: a disc with a ring of triangle rays that turns slowly
+    c.save();
+    c.rotate(t * 0.4);
     c.beginPath();
-    c.arc(0, 0, s * 0.33, 0, TAU);
-    c.fill();
+    for (let i = 0; i < 8; i++) {
+      const a = (i / 8) * TAU, b = a + TAU / 16;
+      c.moveTo(Math.cos(a - 0.2) * s * 0.5, Math.sin(a - 0.2) * s * 0.5);
+      c.lineTo(Math.cos(a) * s * 0.86, Math.sin(a) * s * 0.86);
+      c.lineTo(Math.cos(a + 0.2) * s * 0.5, Math.sin(a + 0.2) * s * 0.5);
+      void b;
+    }
+    cut(c, SHAPES.tomato, { line: lw, shadow: 0 });
+    c.restore();
+    circlePath(c, 0, 0, s * 0.5);
+    cut(c, SHAPES.sun, { line: lw, shadow: sh });
   } else if (type === LEAF) {
-    for (const k of [-1, 1]) {
-      c.save();
-      c.rotate(k * 0.7);
-      const lg = c.createLinearGradient(0, 0, 0, -s);
-      lg.addColorStop(0, '#1e8a5a');
-      lg.addColorStop(1, '#7dffb8');
-      c.fillStyle = lg;
-      c.beginPath();
-      c.moveTo(0, s * 0.2);
-      c.quadraticCurveTo(s * 0.5, -s * 0.4, 0, -s * 0.85);
-      c.quadraticCurveTo(-s * 0.5, -s * 0.4, 0, s * 0.2);
-      c.fill();
-      c.strokeStyle = 'rgba(255,255,255,.4)';
-      c.lineWidth = 1;
-      c.beginPath();
-      c.moveTo(0, s * 0.1);
-      c.lineTo(0, -s * 0.7);
-      c.stroke();
-      c.restore();
-    }
-  } else {
-    for (let i = 0; i < 5; i++) {
-      c.save();
-      c.rotate((i / 5) * TAU);
-      const dg = c.createLinearGradient(0, 0, 0, -s * 0.7);
-      dg.addColorStop(0, '#2a7fd4');
-      dg.addColorStop(1, '#9be7ff');
-      c.fillStyle = dg;
-      c.beginPath();
-      c.moveTo(0, 0);
-      c.bezierCurveTo(s * 0.35, -s * 0.3, s * 0.2, -s * 0.6, 0, -s * 0.72);
-      c.bezierCurveTo(-s * 0.2, -s * 0.6, -s * 0.35, -s * 0.3, 0, 0);
-      c.fill();
-      c.restore();
-    }
-    c.fillStyle = '#fff';
+    // half-circle leaf: a half disc set on the diagonal, a vein bar along its middle and a stub of stem
+    c.rotate(-Math.PI / 4);
+    c.translate(0, s * 0.14);
+    rectPath(c, -s * 0.08, s * 0.02, s * 0.16, s * 0.4);
+    cut(c, SHAPES.ink, { line: 0, shadow: 0 });
     c.beginPath();
-    c.arc(0, 0, s * 0.14, 0, TAU);
+    c.arc(0, s * 0.06, s * 0.74, Math.PI, 0);
+    c.closePath();
+    cut(c, SHAPES.mint, { line: lw, shadow: sh });
+    c.beginPath();
+    c.moveTo(0, s * 0.06);
+    c.lineTo(0, -s * 0.52);
+    c.lineWidth = lw;
+    c.lineCap = 'round';
+    c.strokeStyle = SHAPES.ink;
+    c.stroke();
+  } else {
+    // triangle drop: a point-down triangle with a cobalt fill and a paper fleck
+    const bob = Math.sin(t * 3 + x) * s * 0.04;
+    c.beginPath();
+    c.moveTo(-s * 0.62, -s * 0.48 + bob);
+    c.lineTo(s * 0.62, -s * 0.48 + bob);
+    c.lineTo(0, s * 0.72 + bob);
+    c.closePath();
+    cut(c, SHAPES.cobalt, { line: lw, shadow: sh });
+    c.beginPath();
+    c.moveTo(-s * 0.32, -s * 0.3 + bob);
+    c.lineTo(-s * 0.12, -s * 0.3 + bob);
+    c.lineTo(-s * 0.22, -s * 0.08 + bob);
+    c.closePath();
+    c.fillStyle = SHAPES.paper;
     c.fill();
   }
+  c.restore();
+}
+
+/** Cached flat paper background with a few faint Bauhaus shapes in the margins. */
+const bgCache = new Map<string, HTMLCanvasElement | null>();
+function shapesBg(c: C2D, w: number, h: number): void {
+  const key = `${w}x${h}`;
+  let cv = bgCache.get(key);
+  if (cv === undefined) {
+    if (typeof document === 'undefined') cv = null;
+    else {
+      if (bgCache.size > 4) bgCache.clear();
+      const el = document.createElement('canvas') as HTMLCanvasElement;
+      el.width = Math.ceil(w * 2);
+      el.height = Math.ceil(h * 2);
+      const g = el.getContext('2d') as C2D | null;
+      if (g) {
+        g.scale(2, 2);
+        paper(g, w, h, SHAPES.paper);
+        g.globalAlpha = 0.12;
+        g.fillStyle = SHAPES.mint;
+        g.beginPath();
+        g.arc(-20, h * 0.32, 90, 0, TAU);
+        g.fill();
+        g.fillStyle = SHAPES.sun;
+        g.beginPath();
+        g.arc(w + 10, h * 0.7, 80, Math.PI / 2, Math.PI * 1.5);
+        g.fill();
+        g.globalAlpha = 1;
+      }
+      cv = g ? el : null;
+    }
+    bgCache.set(key, cv);
+  }
+  if (cv) c.drawImage(cv, 0, 0, w, h);
+  else {
+    c.fillStyle = SHAPES.paper;
+    c.fillRect(0, 0, w, h);
+  }
+}
+
+/** Shapes banner: a colour bar wipes across, the words snap on it in condensed caps. k is age 0..1. */
+export function wipeBanner(c: C2D, w: number, y: number, s: string, k: number, col: string, size = 42): void {
+  if (k < 0 || k > 1 || !s) return;
+  const inK = clamp(k / 0.25, 0, 1), outK = k > 0.8 ? (k - 0.8) / 0.2 : 0;
+  c.font = `700 ${size}px ${HEAD}`;
+  const tw0 = c.measureText(s.toUpperCase()).width;
+  if (tw0 > w * 0.82) size *= (w * 0.82) / tw0;
+  c.font = `700 ${size}px ${HEAD}`;
+  const bw = Math.min(w - 16, c.measureText(s.toUpperCase()).width + size * 1.2), bh = size * 1.45;
+  const wipe = easeOut(inK), gone = easeOut(outK);
+  const x0 = w / 2 - bw / 2 + bw * gone, x1 = w / 2 - bw / 2 + bw * wipe;
+  if (x1 <= x0) return;
+  c.save();
+  rectPath(c, x0, y - bh / 2, x1 - x0, bh);
+  cut(c, col, { line: 4, shadow: 6 });
+  c.beginPath();
+  c.rect(x0, y - bh / 2 - 4, x1 - x0, bh + 8);
+  c.clip();
+  const sc = 0.8 + 0.2 * easeBack(clamp((k - 0.08) / 0.25, 0, 1));
+  c.translate(w / 2, y);
+  c.scale(sc, sc);
+  say(c, s, 0, 2, size, SHAPES.paper, { shadow: SHAPES.ink, dx: 3 });
   c.restore();
 }
 
@@ -253,6 +310,7 @@ class BloomView implements View {
   private bannerText = '';
   private lastWave = -1;
   private geo = { x0: 0, y0: 0, cell: 0, w: 0, h: 0 };
+  private flip = new Map<number, { from: number; at: number }>(); // tile -> its owner before it flipped
 
   mount(canvas: HTMLCanvasElement, ctx: ViewCtx): void {
     this.ctx = ctx;
@@ -302,6 +360,9 @@ class BloomView implements View {
       this.bannerAt = this.t;
     }
     if (s.ph === 'plant') this.lastWave = s.wave;
+    if (this.s && this.s.own.length === s.own.length) {
+      for (let i = 0; i < s.own.length; i++) if (s.own[i] !== this.s.own[i]) this.flip.set(i, { from: this.s.own[i], at: this.t });
+    }
     if (!this.s) {
       this.bannerText = 'Plant your seeds';
       this.bannerAt = this.t;
@@ -324,7 +385,7 @@ class BloomView implements View {
     for (const i of e.clash) {
       this.clashAt.set(i, this.t);
       const [x, y] = pos(i);
-      this.ctx.fx.burst(x, y, '#ffffff', 8, 180);
+      this.ctx.fx.burst(x, y, SHAPES.ink, 8, 180);
     }
     this.ctx.sound.whoosh();
     setTimeout(() => this.ctx.sound.pop(1.3), 700);
@@ -345,8 +406,7 @@ class BloomView implements View {
   frame(c: C2D, w: number, h: number, t: number): void {
     this.t = t;
     const ctx = this.ctx, s = this.s, me = playerById(ctx, ctx.me);
-    bg(c, w, h, '#2f6b4a', '#173d2c', '#08160f');
-    stars(c, w, h, 14, t, 9);
+    shapesBg(c, w, h);
     if (!s) return;
     const n = s.n, cell = Math.floor(Math.min((w - 44) / n, (h - 260) / n)), gw = cell * n;
     const x0 = (w - gw) / 2, y0 = 70 + Math.max(0, (h - 260 - gw) / 2);
@@ -354,139 +414,142 @@ class BloomView implements View {
     const now = ctx.clock();
 
     const leading = s.lead.includes(ctx.me);
-    text(c, s.ph === 'plant' ? (leading ? `Wave ${s.wave + 1}/${WAVES}: you lead, only ${s.cap} seeds` : `Wave ${s.wave + 1} of ${WAVES}: plant up to ${s.cap} seeds`) : 'Blooming…', w / 2, 38, 16, leading && s.ph === 'plant' ? '#FFD23F' : '#fff', { weight: 600, shadow: true });
-    if (s.ph === 'plant') timeBar(c, w, (s.ends - now) / PLANT_MS, me.color);
-
-    // soil
-    // a wooden planter with grass growing around its rim
-    c.save();
-    c.shadowColor = 'rgba(0,0,0,.45)';
-    c.shadowBlur = 22;
-    c.shadowOffsetY = 10;
-    rr(c, x0 - 12, y0 - 12, gw + 24, gw + 24, 20);
-    c.fillStyle = '#7a4a24';
-    c.fill();
-    c.restore();
-    rr(c, x0 - 12, y0 - 12, gw + 24, gw + 24, 20);
-    c.strokeStyle = '#a8703c';
-    c.lineWidth = 2;
-    c.stroke();
-    rr(c, x0 - 6, y0 - 6, gw + 12, gw + 12, 16);
-    c.fillStyle = '#3b2416';
-    c.fill();
-    for (let k = 0; k < 46; k++) {
-      const side = k % 4, f = hash(k * 5 + 1), sway = Math.sin(t * 2 + k) * 2;
-      const gx = side < 2 ? x0 - 12 + f * (gw + 24) : side === 2 ? x0 - 12 : x0 + gw + 12;
-      const gy = side === 0 ? y0 - 12 : side === 1 ? y0 + gw + 12 : y0 - 12 + f * (gw + 24);
-      const len = 7 + hash(k * 3) * 8;
-      c.strokeStyle = k % 3 ? '#5fd38a' : '#3fae6a';
-      c.lineWidth = 2.2;
-      c.lineCap = 'round';
-      c.beginPath();
-      c.moveTo(gx, gy);
-      c.quadraticCurveTo(gx + sway, gy - len * 0.6, gx + sway * 1.8 + (hash(k) - 0.5) * 6, gy - len);
-      c.stroke();
+    const head = s.ph === 'plant' ? (leading ? `Wave ${s.wave + 1}/${WAVES}: you lead, only ${s.cap} seeds` : `Wave ${s.wave + 1} of ${WAVES}: plant up to ${s.cap} seeds`) : 'Blooming…';
+    if (leading && s.ph === 'plant') {
+      c.font = `700 18px ${HEAD}`;
+      const hw = Math.min(w - 12, c.measureText(head.toUpperCase()).width + 20);
+      rectPath(c, w / 2 - hw / 2, 20, hw, 25);
+      cut(c, SHAPES.sun, { line: 2.5, shadow: 3 });
     }
+    c.font = `700 18px ${HEAD}`;
+    say(c, head, w / 2, 33, Math.min(18, (18 * (w - 24)) / c.measureText(head.toUpperCase()).width), SHAPES.ink);
+    if (s.ph === 'plant') {
+      // time strip: a flat bar in my colour on an outlined track
+      const k = clamp((s.ends - now) / PLANT_MS, 0, 1);
+      c.fillStyle = SHAPES.ink;
+      c.fillRect(0, 0, w, 8);
+      c.fillStyle = k < 0.15 && Math.floor(t * 5) % 2 ? SHAPES.tomato : ink(me.color);
+      c.fillRect(0, 0, w * k, 6);
+    }
+
+    // the garden: one big outlined plate with a hard shadow, then flat outlined tiles
+    rectPath(c, x0 - 10, y0 - 10, gw + 20, gw + 20, 10);
+    cut(c, '#CFC2A6', { line: 4, shadow: 8 });
+    const pad = Math.max(2, cell * 0.06), tr = cell * 0.12, lw = Math.max(2, cell * 0.05);
     for (let i = 0; i < n * n; i++) {
       const x = x0 + (i % n) * cell, y = y0 + ((i / n) | 0) * cell, o = s.own[i];
-      const pc = o >= 0 ? playerById(ctx, o).color : null;
-      const lift = this.sel.some((p) => p[0] === i) ? 2 : 0;
-      rr(c, x + 2, y + 2 - lift, cell - 4, cell - 4, cell * 0.22);
-      const tg = c.createLinearGradient(0, y, 0, y + cell);
-      tg.addColorStop(0, pc ? shade(pc, -0.05) : (i + ((i / n) | 0)) % 2 ? '#6b4a2e' : '#634329');
-      tg.addColorStop(1, pc ? shade(pc, -0.45) : '#4a3120');
-      c.fillStyle = tg;
-      c.fill();
+      const pc = o >= 0 ? ink(playerById(ctx, o).color) : null;
+      const picked = this.sel.some((p) => p[0] === i);
+      // takeover / claim: the tile flips over on its vertical axis and shows its new colour on the back
+      const fl = this.flip.get(i);
+      let sx = 1, fill = pc ?? ((i + ((i / n) | 0)) % 2 ? SHAPES.paper : '#EAE2D2');
+      let emblem = true;
+      if (fl) {
+        const st = Math.max(fl.at, this.grow.get(i) ?? 0), k = clamp((t - st) / 0.5, 0, 1);
+        if (k < 1) {
+          sx = Math.abs(Math.cos(k * Math.PI));
+          if (k < 0.5) {
+            fill = fl.from >= 0 ? ink(playerById(ctx, fl.from).color) : '#E7DFCF';
+            emblem = false;
+          }
+          sx = Math.max(0.04, sx);
+        } else this.flip.delete(i);
+      }
+      const lift = picked ? 3 : 0;
+      c.save();
+      c.translate(x + cell / 2, y + cell / 2 - lift);
+      c.scale(sx, 1);
+      rectPath(c, -cell / 2 + pad, -cell / 2 + pad, cell - pad * 2, cell - pad * 2, tr);
+      cut(c, fill, { line: lw, shadow: pc || picked ? Math.max(2, cell * 0.07) + lift : Math.max(1, cell * 0.03) });
       if (!pc) {
-        // furrows and a pebble in bare soil
-        c.strokeStyle = 'rgba(30,16,8,.45)';
-        c.lineWidth = 1.5;
-        for (const fy of [0.38, 0.62]) {
-          c.beginPath();
-          c.moveTo(x + cell * 0.22, y + cell * fy);
-          c.quadraticCurveTo(x + cell * 0.5, y + cell * (fy + 0.06), x + cell * 0.78, y + cell * fy);
-          c.stroke();
-        }
-        if (hash(i + 3) > 0.6) {
-          c.fillStyle = 'rgba(200,180,150,.35)';
-          c.beginPath();
-          c.ellipse(x + cell * (0.25 + hash(i) * 0.5), y + cell * 0.8, cell * 0.06, cell * 0.04, 0, 0, TAU);
-          c.fill();
-        }
+        // bare soil: two short furrow bars
+        c.fillStyle = 'rgba(20,20,20,0.13)';
+        c.fillRect(-cell * 0.22, -cell * 0.1, cell * 0.44, cell * 0.06);
+        c.fillRect(-cell * 0.22, cell * 0.08, cell * 0.44, cell * 0.06);
       }
-      if (pc) {
-        c.strokeStyle = rgba('#ffffff', 0.25);
-        c.lineWidth = 1;
-        c.stroke();
-      }
+      c.restore();
       const ca = this.clashAt.get(i);
       if (ca !== undefined && t - ca < 0.8) {
-        c.strokeStyle = rgba('#ffffff', 1 - (t - ca) / 0.8);
-        c.lineWidth = 3;
-        rr(c, x + 2, y + 2, cell - 4, cell - 4, cell * 0.22);
+        // a clash: the tile is struck with a black X that shrinks away
+        const k = 1 - (t - ca) / 0.8, cx = x + cell / 2, cy = y + cell / 2, r = cell * 0.36 * (0.6 + 0.4 * k);
+        c.save();
+        c.globalAlpha = k;
+        c.lineWidth = lw * 1.6;
+        c.lineCap = 'round';
+        c.strokeStyle = SHAPES.ink;
+        c.beginPath();
+        c.moveTo(cx - r, cy - r);
+        c.lineTo(cx + r, cy + r);
+        c.moveTo(cx + r, cy - r);
+        c.lineTo(cx - r, cy + r);
         c.stroke();
+        c.restore();
       }
-      if (o >= 0 && s.kind[i] >= 0) {
+      if (o >= 0 && s.kind[i] >= 0 && emblem) {
         const g0 = this.grow.get(i);
         const gk = g0 === undefined ? 1 : clamp((t - g0) / 0.45, 0, 1);
-        flower(c, x + cell / 2, y + cell / 2, cell * 0.42, s.kind[i], gk, t);
+        c.save();
+        c.translate(x + cell / 2, y + cell / 2);
+        c.scale(sx, 1);
+        flower(c, 0, 0, cell * 0.4, s.kind[i], gk, t);
+        c.restore();
       }
     }
-    // my secret picks
+    // my secret picks: marching outline plus a small emblem preview
     for (const [i, type] of this.sel) {
-      const x = x0 + (i % n) * cell + cell / 2, y = y0 + ((i / n) | 0) * cell + cell / 2;
-      glow(c, x, y, cell * 0.9, TYPE_COL[type], 0.6 + 0.2 * Math.sin(t * 6));
+      const x = x0 + (i % n) * cell + cell / 2, y = y0 + ((i / n) | 0) * cell + cell / 2 - 3;
       c.save();
-      c.globalAlpha = 0.85;
-      c.setLineDash([4, 4]);
+      c.setLineDash([5, 4]);
       c.lineDashOffset = -t * 20;
-      c.strokeStyle = '#fff';
-      c.lineWidth = 2;
-      rr(c, x - cell / 2 + 4, y - cell / 2 + 4, cell - 8, cell - 8, cell * 0.2);
+      c.strokeStyle = SHAPES.ink;
+      c.lineWidth = 2.5;
+      rectPath(c, x - cell / 2 + pad + 3, y - cell / 2 + pad + 3, cell - pad * 2 - 6, cell - pad * 2 - 6, tr * 0.7);
       c.stroke();
       c.restore();
-      c.fillStyle = TYPE_COL[type];
-      c.beginPath();
-      c.arc(x, y, cell * 0.14, 0, TAU);
-      c.fill();
+      const pulse = 1 + 0.06 * Math.sin(t * 6);
+      flower(c, x, y, cell * 0.3 * pulse, type, 1, t);
     }
 
-    // seed buttons
+    // seed buttons: three cut-out blocks; the chosen one sits lifted on its shadow
     const by = h - 118;
     for (let k = 0; k < 3; k++) {
-      const bx = (w / 3) * (k + 0.5), on = this.type === k, r = on ? 26 : 22;
-      if (on) glow(c, bx, by, 60, TYPE_COL[k], 0.7);
-      c.fillStyle = on ? rgba(TYPE_COL[k], 0.35) : 'rgba(0,0,0,.3)';
-      c.beginPath();
-      c.arc(bx, by, r + 6, 0, TAU);
-      c.fill();
-      flower(c, bx, by, r, k, 1, t);
-      text(c, TYPE_NAME[k], bx, by + 40, 13, on ? '#fff' : 'rgba(255,255,255,.6)', { weight: 600 });
+      const bx = (w / 3) * (k + 0.5), on = this.type === k, bw = Math.min(96, w / 3 - 16), bh = 66;
+      const lift = on ? 0 : 3;
+      rectPath(c, bx - bw / 2 + lift, by - bh / 2 - 3 + lift, bw, bh, 10);
+      cut(c, on ? TYPE_COL[k] : SHAPES.paper, { line: on ? 4 : 3, shadow: on ? 6 : 2 });
+      flower(c, bx + lift, by - 13 + lift, on ? 19 : 17, k, 1, t);
+      say(c, TYPE_NAME[k], bx + lift, by + 18 + lift, 14, k === RAIN && on ? SHAPES.paper : SHAPES.ink);
     }
-    text(c, 'Sun > Leaf > Rain > Sun · beat a rival tile to flip its patch', w / 2, h - 56, 12, 'rgba(255,255,255,.6)');
+    // the cycle as emblems: Sun > Leaf > Rain > Sun, then the rule
+    const rule = 'Sun > Leaf > Rain > Sun · beat a rival tile to flip its patch';
+    c.font = `700 14px ${HEAD}`;
+    const rs = Math.min(14, (14 * (w - 20)) / c.measureText(rule.toUpperCase()).width);
+    say(c, rule, w / 2, h - 66, rs, SHAPES.ink);
 
-    // who has planted
+    // who has planted: small chaps, a crown on the leaders
     const ps = ctx.players;
     ps.forEach((p, i) => {
       const x = w / 2 + (i - (ps.length - 1) / 2) * 30, ready = s.ph === 'plant' && s.ready.includes(p.id);
+      const y = 68 + (ready ? -2 + Math.sin(t * 6 + i) * 1 : 0);
       if (s.lead.includes(p.id)) {
-        glow(c, x, 64, 22, '#FFD23F', 0.7);
-        c.fillStyle = '#FFD23F';
         c.beginPath();
-        c.moveTo(x - 6, 52);
-        c.lineTo(x - 6, 47);
-        c.lineTo(x - 3, 50);
-        c.lineTo(x, 45);
-        c.lineTo(x + 3, 50);
-        c.lineTo(x + 6, 47);
-        c.lineTo(x + 6, 52);
-        c.fill();
+        c.moveTo(x - 7, y - 9);
+        c.lineTo(x - 7, y - 17);
+        c.lineTo(x - 3, y - 13);
+        c.lineTo(x, y - 19);
+        c.lineTo(x + 3, y - 13);
+        c.lineTo(x + 7, y - 17);
+        c.lineTo(x + 7, y - 9);
+        c.closePath();
+        cut(c, SHAPES.sun, { line: 2, shadow: 2 });
       }
-      blob(c, x, 64 + (ready ? -2 : 0), 9, p.color, t, { seed: i, eyes: true, shadow: false, alpha: ready ? 1 : 0.4 });
+      c.save();
+      c.globalAlpha = ready || s.ph !== 'plant' ? 1 : 0.4;
+      chap(c, x, y, 9, ink(p.color), t, { line: 2, shadow: 2 });
+      c.restore();
     });
     scoreRow(c, ctx, s.scores, h - 34, w);
-    vignette(c, w, h, 0.35);
-    banner(c, w, h * 0.45, this.bannerText, (t - this.bannerAt) / 1.3, '#fff', 42);
+    wipeBanner(c, w, h * 0.45, this.bannerText, (t - this.bannerAt) / 1.3, ink(me.color));
     void mix;
   }
 }

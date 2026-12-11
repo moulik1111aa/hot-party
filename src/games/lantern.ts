@@ -3,7 +3,8 @@
 // more from the dark (an ambush) and more from the leader, whose crown shows from further away.
 // The last 15 seconds are the Swarm: golden fireflies pour in and every catch counts double.
 
-import { TAU, blob, clamp, dizzy, glow, hash, mix, rgba, text, vignette, type C2D } from '../render/draw.ts';
+import { TAU, clamp, hash, mix, type C2D } from '../render/draw.ts';
+import { BLUE, HEAD, grid, ink } from '../render/theme.ts';
 import { rankByScore, rng, type GameDef, type HostApi, type HostGame, type View, type ViewCtx, tieLine } from './api.ts';
 import { DELAY, Interp, Stick, banner, lerpById, playerById, pointer, scoreRow, timeBar } from './kit.ts';
 
@@ -217,7 +218,8 @@ class LanternHost implements HostGame {
 }
 
 class LanternView implements View {
-  private moon: HTMLCanvasElement | null = null;
+  /** The meadow's line work, drawn once: [quiet white lines, solid lit version]. */
+  private art: [HTMLCanvasElement, HTMLCanvasElement] | null = null;
   private ctx!: ViewCtx;
   private interp = new Interp<Snap>();
   s: Snap | null = null;
@@ -230,6 +232,8 @@ class LanternView implements View {
   private lamp = true;
   private bannerText = '';
   private bannerAt = -9;
+  private subText = '';
+  private subAt = 0;
   private cam = { x: SIZE / 2, y: SIZE / 2 };
   private scale = 1;
   private trail = new Map<number, { x: number; y: number }[]>();
@@ -286,15 +290,15 @@ class LanternView implements View {
     const sx = (x: number) => (x - this.cam.x) * this.scale + this.w / 2, sy = (y: number) => (y - this.cam.y) * this.scale + this.h / 2;
     if (e.e === 'catch') {
       if (e.id === me) {
-        ctx.fx.burst(sx(e.x), sy(e.y), e.v > 1 ? '#FFD23F' : '#C6FF7A', e.v > 1 ? 30 : 14, 160, { gravity: -40 });
-        ctx.fx.float(`+${e.v}`, sx(e.x), sy(e.y) - 20, e.v > 1 ? '#FFD23F' : '#C6FF7A', e.v > 1 ? 30 : 22);
+        ctx.fx.burst(sx(e.x), sy(e.y), e.v > 1 ? BLUE.yellow : BLUE.line, e.v > 1 ? 30 : 14, 160, { gravity: -40 });
+        ctx.fx.float(`+${e.v}`, sx(e.x), sy(e.y) - 20, BLUE.yellow, e.v > 1 ? 30 : 22);
         e.v > 1 ? ctx.sound.win() : ctx.sound.coin();
       }
     } else if (e.e === 'pounce') {
-      ctx.fx.ringAt(sx(e.x), sy(e.y), '#fff', 90);
+      ctx.fx.ringAt(sx(e.x), sy(e.y), BLUE.line, 90);
       if (e.b === me) {
         ctx.fx.shake(14);
-        ctx.fx.flash('#FF4D6D', 0.35);
+        ctx.fx.flash(BLUE.line, 0.2);
         ctx.sound.hit();
         ctx.sound.buzz(120);
         this.bannerText = e.n ? `${playerById(ctx, e.a).name} ${e.amb ? 'ambushed you' : 'stole'}: -${e.n}` : 'Pounced!';
@@ -307,12 +311,12 @@ class LanternView implements View {
         this.bannerAt = this.t;
       }
     } else if (e.e === 'clash') {
-      ctx.fx.ringAt(sx(e.x), sy(e.y), '#FFD23F', 70);
+      ctx.fx.ringAt(sx(e.x), sy(e.y), BLUE.yellow, 70);
       ctx.sound.bounce();
     } else if (e.e === 'swarm') {
       this.bannerText = 'The Swarm! Every catch ×2';
       this.bannerAt = this.t;
-      ctx.fx.flash('#FFD23F', 0.35);
+      ctx.fx.flash(BLUE.yellow, 0.25);
       ctx.sound.win();
     } else if (e.e === 'gold') {
       this.bannerText = 'A golden firefly appeared';
@@ -325,18 +329,102 @@ class LanternView implements View {
     }
   }
 
+  /** The meadow as a blueprint: rocks as outlined stones with hatching, grass as tick marks, the fence with dimension lines. */
+  private drawArt(solid: boolean): HTMLCanvasElement | null {
+    if (typeof document === 'undefined') return null;
+    const mc = document.createElement('canvas');
+    mc.width = mc.height = SIZE * MOON_RES;
+    const m = mc.getContext('2d') as C2D | null;
+    if (!m) return null;
+    m.scale(MOON_RES, MOON_RES);
+    m.lineCap = 'round';
+    m.lineJoin = 'round';
+    // grass: three-stroke tufts on a fixed grid
+    const cell = 34;
+    m.strokeStyle = solid ? BLUE.line : 'rgba(255,255,255,.22)';
+    m.lineWidth = solid ? 1.8 : 1;
+    m.beginPath();
+    for (let i = 0; i <= SIZE / cell; i++)
+      for (let j = 0; j <= SIZE / cell; j++) {
+        const hx = i * cell + hash(i * 97 + j) * cell, hy = j * cell + hash(j * 89 + i * 3) * cell;
+        for (const o of [-4, 0, 4]) {
+          m.moveTo(hx + o, hy);
+          m.lineTo(hx + o * 1.5, hy - 9 - Math.abs(o));
+        }
+      }
+    m.stroke();
+    for (const k of this.rocks) {
+      m.beginPath();
+      for (let i = 0; i < 9; i++) {
+        const an = (i / 9) * TAU, r2 = k.r * (0.86 + hash(i + k.x) * 0.14);
+        i ? m.lineTo(k.x + Math.cos(an) * r2, k.y + Math.sin(an) * r2 * 0.85) : m.moveTo(k.x + Math.cos(an) * r2, k.y + Math.sin(an) * r2 * 0.85);
+      }
+      m.closePath();
+      if (solid) {
+        m.fillStyle = BLUE.line;
+        m.fill();
+        // navy hatching on the shaded side so the stone keeps its form
+        m.save();
+        m.clip();
+        m.strokeStyle = BLUE.navy;
+        m.lineWidth = 2;
+        m.beginPath();
+        for (let d = -k.r * 2; d < k.r * 2; d += 7) {
+          m.moveTo(k.x + d, k.y + k.r);
+          m.lineTo(k.x + d + k.r, k.y);
+        }
+        m.stroke();
+        m.fillStyle = BLUE.line;
+        m.beginPath();
+        m.ellipse(k.x - k.r * 0.15, k.y - k.r * 0.2, k.r * 0.62, k.r * 0.5, 0, 0, TAU);
+        m.fill();
+        m.restore();
+        m.strokeStyle = BLUE.navy;
+        m.lineWidth = 2;
+        m.beginPath();
+        m.arc(k.x - k.r * 0.15, k.y - k.r * 0.2, k.r * 0.35, Math.PI * 1.1, Math.PI * 1.5);
+        m.stroke();
+      } else {
+        m.fillStyle = BLUE.navy;
+        m.fill();
+        m.strokeStyle = 'rgba(255,255,255,.55)';
+        m.lineWidth = 1.5;
+        m.stroke();
+        // a centre mark like a drawing's datum
+        m.beginPath();
+        m.moveTo(k.x - 5, k.y);
+        m.lineTo(k.x + 5, k.y);
+        m.moveTo(k.x, k.y - 5);
+        m.lineTo(k.x, k.y + 5);
+        m.stroke();
+      }
+    }
+    // the fence: a double line with posts, and a dimension line along the top
+    m.strokeStyle = solid ? BLUE.line : 'rgba(255,255,255,.6)';
+    m.lineWidth = 2;
+    m.strokeRect(0, 0, SIZE, SIZE);
+    m.lineWidth = 1;
+    m.strokeRect(8, 8, SIZE - 16, SIZE - 16);
+    m.beginPath();
+    for (let p = 0; p <= SIZE; p += 60) {
+      for (const [x, y] of [[p, 0], [p, SIZE], [0, p], [SIZE, p]]) {
+        m.moveTo(x - 4, y - 4);
+        m.lineTo(x + 4, y + 4);
+      }
+    }
+    m.stroke();
+    return mc;
+  }
+
   frame(c: C2D, w: number, h: number, t: number, dt: number): void {
     this.t = t;
     this.w = w;
     this.h = h;
-    const { ctx } = this, me = playerById(ctx, ctx.me);
+    const { ctx } = this, me = playerById(ctx, ctx.me), myInk = ink(me.color);
     this.stick.flush();
-    const sky = c.createLinearGradient(0, 0, 0, h);
-    sky.addColorStop(0, '#0c0a24');
-    sky.addColorStop(1, '#03040b');
-    c.fillStyle = sky;
-    c.fillRect(0, 0, w, h);
     const now = ctx.clock(), it = this.interp.at(now - DELAY), s = this.s;
+    c.fillStyle = BLUE.navy;
+    c.fillRect(0, 0, w, h);
     if (!it || !s) return;
     const k = clamp(it.k, 0, 1.5);
     const meX = mix(it.a.me.x, it.b.me.x, k), meY = mix(it.a.me.y, it.b.me.y, k);
@@ -345,172 +433,210 @@ class LanternView implements View {
     this.cam.x = mix(this.cam.x, meX, 1 - Math.exp(-10 * dt));
     this.cam.y = mix(this.cam.y, meY, 1 - Math.exp(-10 * dt));
     const sc = this.scale;
+    // the fine blueprint grid, fixed to the meadow so it slides under the camera
+    const step = 25 * sc;
+    grid(c, w, h, step, BLUE.navy, BLUE.grid, BLUE.grid5, w / 2 - this.cam.x * sc, h / 2 - this.cam.y * sc);
+    if (!this.art) {
+      const a = this.drawArt(false), b = this.drawArt(true);
+      if (a && b) this.art = [a, b];
+    }
     c.save();
     c.translate(w / 2, h / 2);
     c.scale(sc, sc);
     c.translate(-this.cam.x, -this.cam.y);
+    if (this.art) c.drawImage(this.art[0], 0, 0, SIZE, SIZE);
 
-    // moonlight: the whole meadow faintly visible, cool and blue, so the dark reads as night, not as nothing
-    // drawn once into its own canvas: redrawing every blade each frame is too slow for phones
-    if (!this.moon && typeof document !== 'undefined') {
-      const mc = document.createElement('canvas');
-      mc.width = mc.height = SIZE * MOON_RES;
-      const m2 = mc.getContext('2d') as C2D | null;
-      if (m2) {
-        m2.scale(MOON_RES, MOON_RES);
-        m2.fillStyle = '#08131a';
-        m2.fillRect(0, 0, SIZE, SIZE);
-        this.pool(m2, SIZE / 2, SIZE / 2, SIZE * 0.75, 0.3, 0);
-        m2.fillStyle = 'rgba(70,110,180,.16)';
-        m2.fillRect(0, 0, SIZE, SIZE);
-        this.moon = mc;
+    // lantern light: a crisp circle where the drawing turns solid
+    const lights: { x: number; y: number; r: number; lit: boolean; id: number }[] = [];
+    lights.push({ x: meX, y: meY, r: (s.me.on ? LIT : DIM) * (1 + Math.sin(t * 9) * 0.01), lit: s.me.on, id: ctx.me });
+    for (const p of ps) if (p.on) lights.push({ x: p.x, y: p.y, r: LIT * (1 + Math.sin(t * 9 + p.id) * 0.01), lit: true, id: p.id });
+    for (const L of lights) {
+      c.save();
+      c.beginPath();
+      c.arc(L.x, L.y, L.r, 0, TAU);
+      c.clip();
+      c.fillStyle = L.lit ? '#1D2E6B' : '#192860';
+      c.fillRect(L.x - L.r, L.y - L.r, L.r * 2, L.r * 2);
+      if (this.art) c.drawImage(this.art[L.lit ? 1 : 0], 0, 0, SIZE, SIZE);
+      c.restore();
+    }
+    for (const L of lights) {
+      c.strokeStyle = L.lit ? BLUE.yellow : BLUE.line;
+      c.lineWidth = L.lit ? 2.5 : 1.5;
+      if (!L.lit) c.setLineDash([6, 8]);
+      c.beginPath();
+      c.arc(L.x, L.y, L.r, 0, TAU);
+      c.stroke();
+      c.setLineDash([]);
+      if (L.lit) {
+        // a slow turning scale of ticks round the rim, like a protractor
+        c.lineWidth = 1.5;
+        c.beginPath();
+        for (let i = 0; i < 36; i++) {
+          const an = (i / 36) * TAU + t * 0.15 + L.id, ln = i % 3 === 0 ? 9 : 5;
+          c.moveTo(L.x + Math.cos(an) * L.r, L.y + Math.sin(an) * L.r);
+          c.lineTo(L.x + Math.cos(an) * (L.r - ln), L.y + Math.sin(an) * (L.r - ln));
+        }
+        c.stroke();
       }
     }
-    if (this.moon) c.drawImage(this.moon, 0, 0, SIZE, SIZE);
-    else {
-      c.fillStyle = '#0b1820';
-      c.fillRect(0, 0, SIZE, SIZE);
-    }
-    // the dark: faint dust so the screen is never dead black
-    c.fillStyle = 'rgba(150,140,255,.07)';
-    for (let i = 0; i < 70; i++) {
-      const x = hash(i) * SIZE, y = hash(i + 77) * SIZE;
-      c.fillRect(x, y + Math.sin(t + i) * 4, 2, 2);
-    }
-    // pools of light, mine and every visible lit lantern
-    const lights: { x: number; y: number; r: number; col: string; a: number }[] = [];
-    lights.push({ x: meX, y: meY, r: (s.me.on ? LIT : DIM) * (1 + Math.sin(t * 9) * 0.015), col: s.me.on ? '#FFB347' : '#6C7BFF', a: s.me.on ? 1 : 0.45 });
-    for (const p of ps) if (p.on) lights.push({ x: p.x, y: p.y, r: LIT * (1 + Math.sin(t * 9 + p.id) * 0.015), col: playerById(ctx, p.id).color, a: 1 });
-    for (const L of lights) this.pool(c, L.x, L.y, L.r, L.a, t);
-    c.save();
-    c.globalCompositeOperation = 'lighter';
-    for (const L of lights) glow(c, L.x, L.y, L.r * 1.15, L.col, 0.16 * L.a);
-    c.restore();
-    // the fence round the meadow
-    c.strokeStyle = 'rgba(255,220,160,.14)';
-    c.setLineDash([10, 14]);
-    c.lineWidth = 4;
-    c.strokeRect(0, 0, SIZE, SIZE);
-    c.setLineDash([]);
 
-    // fireflies
+    // fireflies: yellow dots with tiny ticks that flicker round them
+    c.lineCap = 'round';
     for (const f of ff) {
-      const fy = f.y + Math.sin(t * 3 + f.id) * 5, pulse = 0.7 + 0.3 * Math.sin(t * 6 + f.id * 2);
-      glow(c, f.x, fy, f.g ? 46 : 26, f.g ? '#FFD23F' : '#C6FF7A', pulse);
-      c.fillStyle = f.g ? '#FFF6C2' : '#F4FFD9';
+      const fy = f.y + Math.sin(t * 3 + f.id) * 5, r = f.g ? 6 : 3.5, flick = Math.sin(t * 6 + f.id * 2) > 0;
+      c.fillStyle = BLUE.yellow;
       c.beginPath();
-      c.arc(f.x, fy, f.g ? 6 : 3.5, 0, TAU);
+      c.arc(f.x, fy, r, 0, TAU);
       c.fill();
-      c.strokeStyle = 'rgba(255,255,255,.35)';
-      c.lineWidth = 1;
+      c.strokeStyle = BLUE.yellow;
+      c.lineWidth = f.g ? 2 : 1.5;
       c.beginPath();
-      c.ellipse(f.x - 4, fy - 3, 4, 2, -0.5 + Math.sin(t * 30 + f.id) * 0.4, 0, TAU);
-      c.ellipse(f.x + 4, fy - 3, 4, 2, 0.5 - Math.sin(t * 30 + f.id) * 0.4, 0, TAU);
+      const n = f.g ? 8 : 4, off = flick ? 0 : Math.PI / n;
+      for (let i = 0; i < n; i++) {
+        const an = (i / n) * TAU + off;
+        c.moveTo(f.x + Math.cos(an) * (r + 3), fy + Math.sin(an) * (r + 3));
+        c.lineTo(f.x + Math.cos(an) * (r + (f.g ? 8 : 6)), fy + Math.sin(an) * (r + (f.g ? 8 : 6)));
+      }
       c.stroke();
+      if (f.g) {
+        c.strokeStyle = BLUE.line;
+        c.lineWidth = 1;
+        c.beginPath();
+        c.arc(f.x, fy, r + 12, 0, TAU);
+        c.stroke();
+      }
     }
 
-    // other players: lit ones in full, unlit ones as two glowing eyes
+    // other players: lit ones in full, unlit ones as two eyes in the dark
     for (const p of ps) {
-      const pl = playerById(ctx, p.id);
-      this.trailFor(c, p.id, p.x, p.y, p.dash === 1, pl.color);
+      const pl = playerById(ctx, p.id), col = ink(pl.color);
+      this.trailFor(c, p.id, p.x, p.y, p.dash === 1);
       if (p.id === s.lead) this.crown(c, p.x, p.y - (p.dim ? 18 : 30), t);
       if (p.dim) {
         for (const ex of [-7, 7]) {
-          glow(c, p.x + ex, p.y - 4, 12, '#E8FF7A', 0.6);
-          c.fillStyle = '#F7FFC8';
+          c.fillStyle = BLUE.yellow;
+          c.strokeStyle = BLUE.line;
+          c.lineWidth = 1.2;
           c.beginPath();
           c.ellipse(p.x + ex, p.y - 4, 3.2, 4.5 * (Math.sin(t * 2 + p.id * 3) > 0.96 ? 0.2 : 1), 0, 0, TAU);
           c.fill();
+          c.stroke();
         }
       } else {
-        blob(c, p.x, p.y, R, pl.color, t, { seed: p.id, mouth: p.stun ? 'o' : 'smile', alpha: p.on ? 1 : 0.75 });
-        if (p.on) this.lanternAt(c, p.x + 16, p.y - 10, t, pl.color);
-        if (p.stun) dizzy(c, p.x, p.y - 26, t);
-        text(c, pl.name, p.x, p.y - 34, 13, 'rgba(255,255,255,.85)', { weight: 600, shadow: true });
+        this.figure(c, p.x, p.y, col, t, p.id, !!p.stun, p.on ? 1 : 0.75);
+        if (p.on) this.lanternAt(c, p.x + 16, p.y - 10, t);
+        if (p.stun) this.stunned(c, p.x, p.y - 26, t);
+        c.font = `700 13px ${HEAD}`;
+        c.textAlign = 'center';
+        c.textBaseline = 'middle';
+        c.fillStyle = BLUE.line;
+        c.fillText(pl.name.toUpperCase(), p.x, p.y - 34);
       }
     }
     // me
-    this.trailFor(c, ctx.me, meX, meY, false, me.color);
-    blob(c, meX, meY, R, me.color, t, { seed: 0, mouth: s.me.stun ? 'o' : 'smile', alpha: s.me.on ? 1 : 0.55, eyes: true });
-    if (s.me.on) this.lanternAt(c, meX + 16, meY - 10, t, me.color);
-    if (s.me.stun) dizzy(c, meX, meY - 26, t);
+    this.trailFor(c, ctx.me, meX, meY, false);
+    this.figure(c, meX, meY, myInk, t, 0, !!s.me.stun, s.me.on ? 1 : 0.7);
+    if (s.me.on) this.lanternAt(c, meX + 16, meY - 10, t);
+    if (s.me.stun) this.stunned(c, meX, meY - 26, t);
     if (s.lead === ctx.me) this.crown(c, meX, meY - 30, t);
     c.restore();
 
-    // the edge of sight
-    const gr = c.createRadialGradient(w / 2, h / 2, Math.min(w, h) * 0.3, w / 2, h / 2, Math.max(w, h) * 0.75);
-    gr.addColorStop(0, 'rgba(4,3,10,0)');
-    gr.addColorStop(1, 'rgba(4,3,10,.85)');
-    c.fillStyle = gr;
-    c.fillRect(0, 0, w, h);
+    // the drawing's frame: a white border with corner marks
+    c.strokeStyle = BLUE.line;
+    c.lineWidth = 1;
+    c.strokeRect(8.5, 8.5, w - 17, h - 17);
+    c.lineWidth = 2;
+    c.beginPath();
+    for (const [x, y, sx2, sy2] of [[8, 8, 1, 1], [w - 8, 8, -1, 1], [8, h - 8, 1, -1], [w - 8, h - 8, -1, -1]]) {
+      c.moveTo(x, y + sy2 * 22);
+      c.lineTo(x, y);
+      c.lineTo(x + sx2 * 22, y);
+    }
+    c.stroke();
 
     // HUD
-    timeBar(c, w, (s.ends - now) / ROUND_MS, '#FFB347');
+    timeBar(c, w, (s.ends - now) / ROUND_MS, BLUE.yellow);
     scoreRow(c, ctx, s.scores, 34, w);
     const sub = s.swarm ? 'SWARM: every catch counts double' : s.lead === ctx.me ? 'You lead: your crown shows in the dark' : !s.me.on ? 'Hidden: pounce now for an ambush (+2)' : '';
-    if (sub) text(c, sub, w / 2, 70, 13, s.swarm || s.lead === ctx.me ? '#FFD23F' : 'rgba(200,210,255,.8)', { weight: 600 });
-    this.button(c, 'lamp', s.me.on ? 'Light' : 'Dark', s.me.on ? '#FFB347' : '#6C7BFF', s.me.bat / 100);
-    this.button(c, 'pounce', 'Pounce', '#FF4D6D', 1 - s.me.cd / COOLDOWN);
-    this.stick.draw(c, me.color);
-    vignette(c, w, h, 0.3);
-    banner(c, w, h * 0.7, this.bannerText, (t - this.bannerAt) / 1.3, '#fff', 30);
+    if (sub !== this.subText) {
+      this.subText = sub;
+      this.subAt = t;
+    }
+    if (sub) {
+      // typed letter by letter, with a blinking cursor
+      const n = Math.min(sub.length, Math.floor((t - this.subAt) * 45)), shown = sub.slice(0, n).toUpperCase();
+      c.font = `700 14px ${HEAD}`;
+      const fs = Math.min(14, (14 * (w - 48)) / c.measureText(sub.toUpperCase()).width);
+      c.font = `700 ${fs}px ${HEAD}`;
+      c.textAlign = 'left';
+      c.textBaseline = 'middle';
+      const full = c.measureText(sub.toUpperCase()).width, x = w / 2 - full / 2;
+      c.fillStyle = BLUE.navy;
+      c.fillRect(x - 6, 61, full + 18, 18);
+      c.fillStyle = s.swarm || s.lead === ctx.me ? BLUE.yellow : BLUE.line;
+      c.fillText(shown, x, 70.5);
+      if (Math.floor(t * 2.5) % 2 === 0 || n < sub.length) c.fillRect(x + c.measureText(shown).width + 2, 63, 7, 14);
+    }
+    this.button(c, 'lamp', s.me.on ? 'Light' : 'Dark', s.me.on, s.me.bat / 100);
+    this.button(c, 'pounce', 'Pounce', (s.me.cd ?? 0) <= 0, 1 - s.me.cd / COOLDOWN);
+    this.stick.draw(c, myInk);
+    banner(c, w, h * 0.7, this.bannerText, (t - this.bannerAt) / 1.3, BLUE.line, 30);
   }
 
-  private pool(c: C2D, x: number, y: number, r: number, a: number, t: number): void {
+  /** A player on the drawing: a white-outlined body in their ink, eyes in white with navy pupils. */
+  private figure(c: C2D, x: number, y: number, col: string, t: number, seed: number, stun: boolean, a: number): void {
+    const bob = Math.sin(t * 3 + seed) * 1.2;
     c.save();
+    c.globalAlpha = a;
     c.beginPath();
-    c.arc(x, y, r, 0, TAU);
-    c.clip();
-    const g = c.createRadialGradient(x, y, 8, x, y, r);
-    g.addColorStop(0, rgba('#3f7a4c', a));
-    g.addColorStop(0.7, rgba('#1d3f2a', a));
-    g.addColorStop(1, rgba('#0a160f', a));
-    c.fillStyle = g;
-    c.fillRect(x - r, y - r, r * 2, r * 2);
-    // grass tufts on a fixed grid so they stay put as lights move over them
-    const cell = 34, x0 = Math.floor((x - r) / cell), x1 = Math.ceil((x + r) / cell), y0 = Math.floor((y - r) / cell), y1 = Math.ceil((y + r) / cell);
-    c.strokeStyle = rgba('#8fdc95', 0.45 * a);
-    c.lineWidth = 1.6;
-    c.lineCap = 'round';
-    c.beginPath();
-    for (let i = x0; i <= x1; i++)
-      for (let j = y0; j <= y1; j++) {
-        const hx = i * cell + hash(i * 97 + j) * cell, hy = j * cell + hash(j * 89 + i * 3) * cell, sw = Math.sin(t * 1.5 + i * 0.7 + j) * 3;
-        for (const o of [-4, 0, 4]) {
-          c.moveTo(hx + o, hy);
-          c.lineTo(hx + o * 1.5 + sw, hy - 9 - Math.abs(o));
-        }
-      }
+    c.arc(x, y + bob, R, 0, TAU);
+    c.fillStyle = col;
+    c.fill();
+    c.lineWidth = 2.5;
+    c.strokeStyle = BLUE.line;
     c.stroke();
-    for (const k of this.rocks) {
-      if (Math.hypot(k.x - x, k.y - y) > r + k.r) continue;
-      c.fillStyle = 'rgba(0,0,0,.35)';
+    c.globalAlpha = 1;
+    const blink = Math.sin(t * 1.7 + seed * 3.1) > 0.985;
+    for (const s of [-1, 1]) {
+      const ex = x + s * R * 0.32, ey = y + bob - R * 0.12;
+      c.fillStyle = BLUE.line;
       c.beginPath();
-      c.ellipse(k.x + 6, k.y + 10, k.r, k.r * 0.7, 0, 0, TAU);
+      c.ellipse(ex, ey, R * 0.2, blink ? R * 0.04 : R * 0.25, 0, 0, TAU);
       c.fill();
-      const rg = c.createRadialGradient(k.x - k.r * 0.3, k.y - k.r * 0.4, 2, k.x, k.y, k.r);
-      rg.addColorStop(0, '#8b8fa8');
-      rg.addColorStop(1, '#3a3d52');
-      c.fillStyle = rg;
-      c.beginPath();
-      for (let i = 0; i < 9; i++) {
-        const an = (i / 9) * TAU, rr2 = k.r * (0.86 + hash(i + k.x) * 0.14);
-        i ? c.lineTo(k.x + Math.cos(an) * rr2, k.y + Math.sin(an) * rr2 * 0.85) : c.moveTo(k.x + Math.cos(an) * rr2, k.y + Math.sin(an) * rr2 * 0.85);
+      if (!blink) {
+        c.fillStyle = BLUE.navy;
+        c.beginPath();
+        c.arc(ex, ey + R * 0.05, R * 0.1, 0, TAU);
+        c.fill();
       }
-      c.closePath();
-      c.fill();
-      c.fillStyle = 'rgba(140,220,150,.35)';
-      c.beginPath();
-      c.ellipse(k.x - k.r * 0.2, k.y - k.r * 0.45, k.r * 0.4, k.r * 0.15, -0.3, 0, TAU);
-      c.fill();
     }
+    c.strokeStyle = BLUE.navy;
+    c.lineWidth = 1.8;
+    c.beginPath();
+    if (stun) c.ellipse(x, y + bob + R * 0.4, R * 0.13, R * 0.11, 0, 0, TAU);
+    else c.arc(x, y + bob + R * 0.25, R * 0.22, 0.2 * Math.PI, 0.8 * Math.PI);
+    c.stroke();
     c.restore();
+  }
+
+  private stunned(c: C2D, x: number, y: number, t: number): void {
+    c.strokeStyle = BLUE.yellow;
+    c.lineWidth = 2;
+    c.beginPath();
+    for (let i = 0; i < 3; i++) {
+      const an = t * 5 + (i * TAU) / 3, px = x + Math.cos(an) * 12, py = y + Math.sin(an) * 4;
+      c.moveTo(px - 3, py);
+      c.lineTo(px + 3, py);
+      c.moveTo(px, py - 3);
+      c.lineTo(px, py + 3);
+    }
+    c.stroke();
   }
 
   private crown(c: C2D, x: number, y: number, t: number): void {
     const b = Math.sin(t * 4) * 1.5;
-    glow(c, x, y + b, 22, '#FFD23F', 0.55);
-    c.fillStyle = '#FFD23F';
+    c.fillStyle = BLUE.yellow;
     c.beginPath();
     c.moveTo(x - 10, y + 5 + b);
     c.lineTo(x - 10, y - 3 + b);
@@ -521,51 +647,83 @@ class LanternView implements View {
     c.lineTo(x + 10, y + 5 + b);
     c.closePath();
     c.fill();
+    c.strokeStyle = BLUE.navy;
+    c.lineWidth = 1.5;
+    c.stroke();
   }
 
-  private lanternAt(c: C2D, x: number, y: number, t: number, col: string): void {
+  /** The lantern as a small line drawing: white frame, yellow flame glass. */
+  private lanternAt(c: C2D, x: number, y: number, t: number): void {
     const sw = Math.sin(t * 4) * 0.15;
     c.save();
     c.translate(x, y);
     c.rotate(sw);
-    glow(c, 0, 6, 24, '#FFD58A', 0.9);
-    c.fillStyle = '#2b1d10';
-    c.fillRect(-5, -2, 10, 3);
-    c.fillStyle = '#FFE7A8';
+    c.strokeStyle = BLUE.line;
+    c.lineWidth = 1.5;
+    c.beginPath();
+    c.arc(0, -4, 3, Math.PI, 0);
+    c.stroke();
+    c.fillStyle = BLUE.yellow;
     c.beginPath();
     c.ellipse(0, 7, 5, 7, 0, 0, TAU);
     c.fill();
-    c.strokeStyle = col;
-    c.lineWidth = 1.5;
+    c.stroke();
+    c.beginPath();
+    c.moveTo(-6, -1);
+    c.lineTo(6, -1);
+    c.moveTo(-5, 14);
+    c.lineTo(5, 14);
     c.stroke();
     c.restore();
   }
 
-  private trailFor(c: C2D, id: number, x: number, y: number, dash: boolean, col: string): void {
+  /** A dash leaves a row of dashed outline ghosts behind, like a motion study. */
+  private trailFor(c: C2D, id: number, x: number, y: number, dash: boolean): void {
     const tr = this.trail.get(id) ?? [];
     tr.push({ x, y });
     if (tr.length > (dash ? 10 : 3)) tr.shift();
     this.trail.set(id, tr);
     if (!dash || tr.length < 2) return;
-    c.save();
-    c.globalCompositeOperation = 'lighter';
-    tr.forEach((p, i) => glow(c, p.x, p.y, R * (0.5 + i / tr.length), col, (i / tr.length) * 0.5));
-    c.restore();
+    c.strokeStyle = BLUE.line;
+    c.lineWidth = 1;
+    c.setLineDash([3, 4]);
+    for (let i = 0; i < tr.length - 1; i += 2) {
+      c.beginPath();
+      c.arc(tr[i].x, tr[i].y, R * (0.6 + (0.4 * i) / tr.length), 0, TAU);
+      c.stroke();
+    }
+    c.setLineDash([]);
   }
 
-  private button(c: C2D, which: 'lamp' | 'pounce', label: string, col: string, k: number): void {
+  private button(c: C2D, which: 'lamp' | 'pounce', label: string, on: boolean, k: number): void {
     const b = this.btn(which);
-    glow(c, b.x, b.y, b.r * 1.8, col, 0.25 * (k >= 1 ? 1 : 0.3));
-    c.fillStyle = rgba(col, k >= 1 || which === 'lamp' ? 0.9 : 0.35);
     c.beginPath();
     c.arc(b.x, b.y, b.r, 0, TAU);
+    c.fillStyle = on ? (which === 'lamp' ? BLUE.yellow : BLUE.line) : BLUE.navy;
     c.fill();
-    c.strokeStyle = 'rgba(255,255,255,.85)';
+    c.lineWidth = 2;
+    c.strokeStyle = BLUE.line;
+    if (!on) c.setLineDash([5, 5]);
+    c.stroke();
+    c.setLineDash([]);
+    // the gauge: a yellow arc with a fine tick scale under it
+    c.strokeStyle = 'rgba(255,255,255,.35)';
+    c.lineWidth = 1;
+    c.beginPath();
+    c.arc(b.x, b.y, b.r + 6, 0, TAU);
+    c.stroke();
+    c.strokeStyle = BLUE.yellow;
     c.lineWidth = 4;
     c.beginPath();
     c.arc(b.x, b.y, b.r + 6, -Math.PI / 2, -Math.PI / 2 + TAU * clamp(k, 0, 1));
     c.stroke();
-    text(c, label, b.x, b.y, 15, '#fff', { weight: 700, shadow: true });
+    c.font = `700 17px ${HEAD}`;
+    const lw = c.measureText(label.toUpperCase()).width;
+    if (lw > b.r * 2 - 14) c.font = `700 ${(17 * (b.r * 2 - 14)) / lw}px ${HEAD}`;
+    c.textAlign = 'center';
+    c.textBaseline = 'middle';
+    c.fillStyle = on ? BLUE.navy : BLUE.line;
+    c.fillText(label.toUpperCase(), b.x, b.y + 1);
   }
 }
 

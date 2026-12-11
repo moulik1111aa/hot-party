@@ -1,9 +1,10 @@
 // Rune Duel: one on one, in a bracket. The attacker draws the rune shown; the defender gets the
 // attacker's own stroke, mirrored, and must trace it to block. A sloppy cast is easy to block.
 
-import { TAU, bg, blob, clamp, easeBack, easeOut, glow, mix, rgba, rr, stars, text, vignette, type C2D } from '../render/draw.ts';
+import { TAU, clamp, easeOut, mix, rgba, type C2D } from '../render/draw.ts';
+import { HEAD, NOTE, grid, ink, say } from '../render/theme.ts';
 import { rng, type GameDef, type HostApi, type HostGame, type Rank, type View, type ViewCtx } from './api.ts';
-import { banner, playerById, pointer, timeBar } from './kit.ts';
+import { playerById, pointer } from './kit.ts';
 
 const hash = (i: number) => {
   const x = Math.sin(i * 127.1 + 311.7) * 43758.5453;
@@ -265,6 +266,7 @@ class RuneView implements View {
   private bannerText = '';
   private shown = new Map<number, number>(); // displayed hearts
   private hgt = 720;
+  private phAt = -9;
 
   mount(canvas: HTMLCanvasElement, ctx: ViewCtx): void {
     this.ctx = ctx;
@@ -310,7 +312,7 @@ class RuneView implements View {
   }
   private inkCol(): string {
     const m = this.s?.mine;
-    return m ? RUNES[m.rune].col : '#fff';
+    return m ? NOTE.pen : NOTE.ink;
   }
 
   snap(d: unknown): void {
@@ -322,6 +324,7 @@ class RuneView implements View {
       else if (s.ph === 'block' && s.role === 'block') this.say('Trace to block!');
       else if (s.ph === 'cast' && s.role === 'block') this.say('Brace yourself');
       this.lastPh = s.ph;
+      this.phAt = this.t;
     }
     this.s = s;
   }
@@ -340,12 +343,12 @@ class RuneView implements View {
           this.ctx.sound.bounce(2.2);
           this.ctx.sound.hit();
           this.ctx.fx.shake(e.atk === me ? 10 : 4);
-          if (e.atk === me) this.ctx.fx.flash('#4CC9F0', 0.35);
+          if (e.atk === me) this.ctx.fx.flash(NOTE.pen, 0.25);
         } else if (e.hit) {
           this.ctx.sound.hit();
           if (e.dmg > 1) this.ctx.sound.hit();
           this.ctx.fx.shake(e.atk === me ? 4 : e.dmg > 1 ? 16 : 10);
-          if (e.atk !== me && (e.a === me || e.b === me)) this.ctx.fx.flash('#FF4D6D', 0.35);
+          if (e.atk !== me && (e.a === me || e.b === me)) this.ctx.fx.flash(RED_PEN, 0.25);
         } else {
           this.ctx.sound.bounce(1.5);
         }
@@ -354,7 +357,7 @@ class RuneView implements View {
       if (e.id === me) {
         this.say('You win the duel!');
         this.ctx.sound.win();
-        this.ctx.fx.confetti(360, 60);
+        this.ctx.fx.confetti(360, 60, [NOTE.yellow, NOTE.pink, NOTE.green, NOTE.pen]);
       } else if (e.over === me) {
         this.say('Knocked out');
         this.ctx.sound.lose();
@@ -366,8 +369,8 @@ class RuneView implements View {
     this.t = t;
     this.hgt = h;
     const ctx = this.ctx, s = this.s;
-    bg(c, w, h, '#3a1a6e', '#1a0b3a', '#07031a');
-    stars(c, w, h, 40, t, 7);
+    // Notebook: graph paper, navy pen, my stroke in pen blue, highlighter for what matters
+    grid(c, w, h, 14, NOTE.paper, NOTE.grid, NOTE.grid5, w / 2, h / 2);
     if (!s) return;
     const now = ctx.clock();
     const m = s.role === 'out' || s.role === 'wait' || s.role === 'watch' ? (s.watch as Snap['mine']) ?? s.mine : s.mine;
@@ -375,72 +378,86 @@ class RuneView implements View {
     const meIn = m.a === ctx.me || m.b === ctx.me;
     const top = meIn ? (m.a === ctx.me ? m.b : m.a) : m.a, bot = meIn ? ctx.me : m.b;
     const tp = playerById(ctx, top), bp = playerById(ctx, bot);
+    const rune = RUNES[m.rune], hl = RUNE_HL[m.rune % RUNE_HL.length];
 
     // the two duelists
     const drawSide = (p: { id: number; name: string; color: string }, y: number, flip: boolean) => {
       const hearts = m.hearts[p.id] ?? 0, sh = this.shown.get(p.id) ?? hearts;
       this.shown.set(p.id, mix(sh, hearts, 1 - Math.exp(-6 * dt)));
       const isAtk = m.atk === p.id && m.winner < 0;
-      if (isAtk) glow(c, w / 2, y, 70, RUNES[m.rune].col, 0.6 + 0.2 * Math.sin(t * 5));
-      if (s.bet === p.id && !meIn) {
-        // my pick from the stands
-        c.strokeStyle = '#FFD23F';
-        c.lineWidth = 3;
-        c.beginPath();
-        c.arc(w / 2, y, 36 + Math.sin(t * 4) * 2, 0, TAU);
-        c.stroke();
-      }
-      blob(c, w / 2, y, 26, p.color, t, { seed: p.id, ly: flip ? -0.6 : 0.6, mouth: isAtk ? 'smile' : 'flat' });
-      text(c, p.id === ctx.me ? 'You' : p.name, w / 2, y + (flip ? -42 : 42), 14, '#fff', { weight: 700, shadow: true });
+      if (isAtk) hlRing(c, w / 2, y, 30 + Math.sin(t * 5) * 1.5, hl, 9);
+      if (s.bet === p.id && !meIn) penCircle(c, w / 2, y, 38 + Math.sin(t * 4) * 1.5, NOTE.pen, 2.5, p.id); // my pick from the stands
+      inkChap(c, w / 2, y, 24, ink(p.color), t, p.id, flip ? -1 : 1, isAtk);
+      const nm = p.id === ctx.me ? 'You' : p.name;
+      say(c, nm, w / 2, y + (flip ? -42 : 42), 16, NOTE.ink);
       for (let i = 0; i < (m.max ?? HEARTS); i++) {
-        const hx = w / 2 + 52 + i * 22, full = i < hearts;
+        const hx = w / 2 + 52 + i * 24, full = i < hearts;
         c.save();
-        c.globalAlpha = full ? 1 : 0.25;
-        c.fillStyle = '#FF4D6D';
         c.translate(hx, y);
         c.beginPath();
-        c.moveTo(0, 6);
-        c.bezierCurveTo(-12, -3, -6, -12, 0, -5);
-        c.bezierCurveTo(6, -12, 12, -3, 0, 6);
-        c.fill();
+        c.moveTo(0, 7);
+        c.bezierCurveTo(-13, -3, -7, -13, 0, -5);
+        c.bezierCurveTo(7, -13, 13, -3, 0, 7);
+        c.closePath();
+        if (full) {
+          c.globalCompositeOperation = 'multiply';
+          c.fillStyle = NOTE.pink;
+          c.fill();
+          c.globalCompositeOperation = 'source-over';
+        }
+        c.strokeStyle = full ? NOTE.ink : rgba(NOTE.ink, 0.3);
+        c.lineWidth = 2;
+        c.lineJoin = 'round';
+        if (!full) c.setLineDash([2, 3]);
+        c.stroke();
         c.restore();
       }
     };
     drawSide(tp, 70, true);
     drawSide(bp, h - 70, false);
 
-    // the pad
+    // the pad: a ruled square with corner crop marks and measuring ticks along its sides
     const ps = Math.min(w - 40, h - 260), px = (w - ps) / 2, py = (h - ps) / 2;
     this.pad = { x: px, y: py, s: ps };
     c.save();
-    const pg = c.createRadialGradient(w / 2, h / 2, ps * 0.1, w / 2, h / 2, ps * 0.7);
-    pg.addColorStop(0, 'rgba(155,93,229,.18)');
-    pg.addColorStop(1, 'rgba(0,0,0,.25)');
-    c.fillStyle = pg;
-    c.beginPath();
-    c.arc(w / 2, h / 2, ps * 0.56, 0, TAU);
-    c.fill();
-    c.strokeStyle = rgba('#ffffff', 0.15);
+    c.fillStyle = rgba(NOTE.paper, 0.7);
+    c.fillRect(px, py, ps, ps);
+    c.strokeStyle = NOTE.ink;
     c.lineWidth = 1.5;
-    c.setLineDash([3, 9]);
-    c.lineDashOffset = t * 8;
+    c.lineCap = 'butt';
     c.beginPath();
-    c.arc(w / 2, h / 2, ps * 0.56, 0, TAU);
+    const cl = 18;
+    for (const [cx, cy, sx, sy] of [[px, py, 1, 1], [px + ps, py, -1, 1], [px, py + ps, 1, -1], [px + ps, py + ps, -1, -1]]) {
+      c.moveTo(cx + sx * cl, cy);
+      c.lineTo(cx, cy);
+      c.lineTo(cx, cy + sy * cl);
+    }
     c.stroke();
-    // a slow ring of small rune marks round the circle
-    c.setLineDash([]);
+    c.lineWidth = 1;
+    c.strokeStyle = rgba(NOTE.ink, 0.5);
+    c.beginPath();
+    for (let i = 1; i < 20; i++) {
+      const d = (ps * i) / 20, l = i % 5 === 0 ? 8 : 4;
+      c.moveTo(px + d, py);
+      c.lineTo(px + d, py + l);
+      c.moveTo(px, py + d);
+      c.lineTo(px + l, py + d);
+      c.moveTo(px + ps, py + d);
+      c.lineTo(px + ps - l, py + d);
+    }
+    c.stroke();
+    // small rune marks written in pen, drifting slowly up the two sides of the pad
     c.lineCap = 'round';
-    c.lineWidth = 2;
-    const rr0 = ps * 0.62;
+    c.lineWidth = 1.5;
     for (let i = 0; i < 16; i++) {
-      const a = (i / 16) * TAU + t * 0.08, gx = w / 2 + Math.cos(a) * rr0, gy = h / 2 + Math.sin(a) * rr0;
-      const pulse = 0.18 + 0.14 * Math.max(0, Math.sin(t * 1.4 - i * 0.6));
-      c.strokeStyle = rgba(RUNES[m.rune].col, pulse);
+      const side = i % 2, f = ((i >> 1) / 8 + t * 0.02) % 1, gx = side ? px + ps + 11 : px - 11, gy = py + ps - f * ps;
+      const pulse = 0.25 + 0.3 * Math.max(0, Math.sin(t * 1.4 - i * 0.6));
+      c.strokeStyle = rgba(NOTE.ink, pulse * Math.min(1, f * 8, (1 - f) * 8));
       c.save();
       c.translate(gx, gy);
-      c.rotate(a + Math.PI / 2);
+      c.scale(0.8, 0.8);
       c.beginPath();
-      const v = i % 4;
+      const v = (i >> 1) % 4;
       c.moveTo(-5, 6);
       c.lineTo(0, -7);
       c.lineTo(5, 6);
@@ -450,15 +467,11 @@ class RuneView implements View {
       c.stroke();
       c.restore();
     }
-    c.restore();
-
-    const rune = RUNES[m.rune];
-    // a faint sigil in the circle, turning slowly, so the pad is never an empty disc
-    c.save();
     c.translate(w / 2, h / 2);
+    // a faint pencil sigil in the circle, turning slowly, so the pad is never empty
     c.rotate(-t * 0.05);
-    c.strokeStyle = rgba(rune.col, 0.1);
-    c.lineWidth = 2;
+    c.strokeStyle = rgba(NOTE.ink, 0.1);
+    c.lineWidth = 1;
     c.beginPath();
     c.arc(0, 0, ps * 0.42, 0, TAU);
     for (let k = 0; k < 2; k++) {
@@ -471,52 +484,60 @@ class RuneView implements View {
     }
     c.stroke();
     c.restore();
-    // waiting for the other side: sparks gather in the circle
+    // waiting for the other side: pencil dashes circle in toward the middle
     if ((s.ph === 'cast' && s.role === 'block') || (s.ph === 'block' && s.role === 'attack')) {
-      c.save();
-      c.globalCompositeOperation = 'lighter';
+      c.strokeStyle = rgba(NOTE.ink, 0.45);
+      c.lineWidth = 1.5;
+      c.lineCap = 'round';
+      c.beginPath();
       for (let i = 0; i < 26; i++) {
         const a = hash(i) * TAU + t * (0.6 + hash(i + 9) * 1.2) * (i % 2 ? 1 : -1);
-        const rad = ps * (0.08 + 0.34 * ((hash(i + 3) + t * 0.15) % 1));
-        const x = w / 2 + Math.cos(a) * rad, y = h / 2 + Math.sin(a) * rad;
-        glow(c, x, y, 10, rune.col, 0.5);
-        c.fillStyle = '#fff';
-        c.fillRect(x - 1, y - 1, 2, 2);
+        const rad = ps * (0.08 + 0.34 * (1 - ((hash(i + 3) + t * 0.15) % 1)));
+        const x = w / 2 + Math.cos(a) * rad, y = h / 2 + Math.sin(a) * rad, ta = a + Math.PI / 2;
+        c.moveTo(x - Math.cos(ta) * 4, y - Math.sin(ta) * 4);
+        c.lineTo(x + Math.cos(ta) * 4, y + Math.sin(ta) * 4);
       }
-      glow(c, w / 2, h / 2, ps * 0.22 * (1 + 0.08 * Math.sin(t * 5)), rune.col, 0.25);
-      c.restore();
+      c.stroke();
     }
-    const ghost = (pts: Pt[], a: number, col: string, width = 10) => {
+    // the rune to copy: a dashed navy pencil line that draws itself, with a dot where to start
+    const ghost = (pts: Pt[], a: number) => {
+      if (pts.length < 2) return;
+      const k = easeOut((t - this.phAt) / 0.6);
       c.save();
       c.globalAlpha = a;
-      c.strokeStyle = col;
-      c.lineWidth = width;
+      c.strokeStyle = NOTE.ink;
+      c.lineWidth = 3;
       c.lineCap = 'round';
       c.lineJoin = 'round';
-      strokePath(c, pts, px, py, ps);
+      c.setLineDash([9, 7]);
+      strokePath(c, pts, px, py, ps, k);
       c.stroke();
+      c.setLineDash([]);
+      c.globalAlpha = 1;
+      c.fillStyle = NOTE.ink;
+      c.beginPath();
+      c.arc(px + pts[0][0] * ps, py + pts[0][1] * ps, 6, 0, TAU);
+      c.fill();
       c.restore();
     };
-    const ink = (pts: Pt[], col: string, upto = 1) => {
+    // a pen stroke in pen blue
+    const pen = (pts: Pt[], upto = 1) => {
       if (pts.length < 2) return;
       c.save();
-      c.globalCompositeOperation = 'lighter';
       c.lineCap = 'round';
       c.lineJoin = 'round';
-      for (const [wid, a] of [[16, 0.15], [8, 0.4], [3, 1]] as const) {
-        c.strokeStyle = wid === 3 ? '#ffffff' : col;
-        c.globalAlpha = a;
-        c.lineWidth = wid;
-        strokePath(c, pts, px, py, ps, upto);
-        c.stroke();
-      }
+      c.strokeStyle = NOTE.pen;
+      c.lineWidth = 5;
+      strokePath(c, pts, px, py, ps, upto);
+      c.stroke();
       c.restore();
     };
 
     let line = '';
     if (s.ph === 'cast') {
       if (s.role === 'attack') {
-        ghost(rune.pts, 0.18 + 0.06 * Math.sin(t * 4), rune.col, 14);
+        hlSwipe(c, px, py, ps, rune.pts, hl);
+        ghost(rune.pts, 0.55 + 0.1 * Math.sin(t * 4));
         line = `Draw ${rune.name} in one stroke`;
       } else if (s.role === 'block') line = `${tp.name} is casting…`;
       else line = s.bet < 0 ? 'Tap a duelist to back them' : s.role === 'out' ? 'You are out. Watching a duel' : s.role === 'wait' ? 'Waiting for the other duels' : 'Watching a duel';
@@ -524,70 +545,292 @@ class RuneView implements View {
       const stroke = s.mine?.stroke ?? [];
       if (s.role === 'block') {
         // show the incoming spell, mirrored, to trace over
-        if (stroke.length > 1) ghost(mirror(stroke), 0.25 + 0.1 * Math.sin(t * 6), rune.col, 16);
-        else line = 'They did not cast!';
+        if (stroke.length > 1) {
+          hlSwipe(c, px, py, ps, mirror(stroke), hl);
+          ghost(mirror(stroke), 0.6 + 0.1 * Math.sin(t * 6));
+        } else line = 'They did not cast!';
         line ||= 'Trace their spell to block';
       } else if (s.role === 'attack') {
-        if (stroke.length > 1) ink(stroke, rune.col);
+        if (stroke.length > 1) pen(stroke);
         line = `${tp.name} is blocking…`;
       } else line = 'Blocking…';
     } else if (this.clash) {
       const k = clamp((t - this.clash.at) / 0.6, 0, 1);
       const fromTop = this.clash.atk === top;
       const y = fromTop ? mix(90, h - 90, easeOut(k)) : mix(h - 90, 90, easeOut(k));
-      if (k < 1) glow(c, w / 2, y, 50, rune.col, 1);
-      if (k >= 1) {
+      if (k < 1) {
+        // the spell flies as a pen arrow with a highlighter trail
+        const y0 = fromTop ? 90 : h - 90, dir = fromTop ? 1 : -1;
+        c.save();
+        c.globalCompositeOperation = 'multiply';
+        c.fillStyle = hl;
+        c.fillRect(w / 2 - 7, Math.min(y0, y), 14, Math.abs(y - y0));
+        c.restore();
+        c.strokeStyle = NOTE.ink;
+        c.lineWidth = 3;
+        c.lineCap = 'round';
+        c.beginPath();
+        c.moveTo(w / 2 - 10, y - dir * 12);
+        c.lineTo(w / 2, y);
+        c.lineTo(w / 2 + 10, y - dir * 12);
+        c.stroke();
+      } else if (!this.clash.hit) {
+        // blocked: a shield arc drawn in pen blue in front of the defender
         const ty = fromTop ? h - 90 : 90;
-        if (!this.clash.hit) {
-          c.save();
-          c.strokeStyle = rgba('#4CC9F0', clamp(1.6 - (t - this.clash.at), 0, 1));
-          c.lineWidth = 5;
-          c.beginPath();
-          c.arc(w / 2, ty, 46, fromTop ? Math.PI * 1.1 : 0.1, fromTop ? Math.PI * 1.9 : Math.PI * 0.9);
-          c.stroke();
-          c.restore();
-        }
+        c.save();
+        c.globalAlpha = clamp(1.6 - (t - this.clash.at), 0, 1);
+        c.strokeStyle = NOTE.pen;
+        c.lineWidth = 4;
+        c.lineCap = 'round';
+        c.beginPath();
+        c.arc(w / 2, ty, 46, fromTop ? Math.PI * 1.1 : 0.1, fromTop ? Math.PI * 1.9 : Math.PI * 0.9);
+        c.stroke();
+        c.restore();
       }
       const cast = s.mine?.stroke ?? [];
-      if (cast.length > 1) ink(cast, rune.col, clamp((t - this.clash.at) / 0.5, 0, 1));
+      if (cast.length > 1) pen(cast, clamp((t - this.clash.at) / 0.5, 0, 1));
       const rk = clamp((t - this.clash.at - 0.55) / 0.35, 0, 1);
       if (rk > 0) {
-        const cl = this.clash, word = cl.ref ? 'REFLECTED!' : cl.dmg > 1 ? 'CRITICAL!' : cl.hit ? 'HIT!' : 'BLOCKED', col = cl.ref ? '#00F5D4' : cl.hit ? '#FF4D6D' : '#4CC9F0';
+        const cl = this.clash, word = cl.ref ? 'Reflected!' : cl.dmg > 1 ? 'Critical!' : cl.hit ? 'Hit!' : 'Blocked', hit = !!cl.hit && !cl.ref;
+        // the verdict on a paper card: a red-pen cross for a hit, a tick for a block
+        let size = word.length > 8 ? 40 : 48;
+        c.font = `700 ${size}px ${HEAD}`;
+        const full = c.measureText(word.toUpperCase()).width;
+        if (full > w - 110) size = Math.floor((size * (w - 110)) / full);
+        const tw = Math.min(w - 110, full), cw = tw + 90, cy = h / 2 - 6;
         c.save();
-        c.translate(w / 2, h / 2);
-        const sc2 = 0.6 + 0.4 * easeBack(rk);
-        c.scale(sc2, sc2);
-        glow(c, 0, 0, 120, col, 0.35 * rk);
-        text(c, word, 0, 0, word.length > 8 ? 42 : 52, col, { weight: 700, shadow: true, alpha: rk, max: w - 30 });
+        c.globalAlpha = rk;
+        c.fillStyle = NOTE.paper;
+        c.fillRect(w / 2 - cw / 2, cy - 40, cw, 130);
+        c.strokeStyle = NOTE.ink;
+        c.lineWidth = 1.5;
+        c.strokeRect(w / 2 - cw / 2, cy - 40, cw, 130);
         c.restore();
-        // the two scores as meters under the word
-        const bw = Math.min(220, w - 120), bx = (w - bw) / 2;
+        const sw = easeOut(rk);
+        c.save();
+        c.globalCompositeOperation = 'multiply';
+        c.fillStyle = hit ? NOTE.pink : cl.ref ? NOTE.yellow : NOTE.green;
+        const hx = w / 2 - tw / 2 + 22;
+        c.beginPath();
+        c.moveTo(hx - 6, cy - size * 0.42);
+        c.lineTo(hx - 6 + (tw + 12) * sw, cy - size * 0.52);
+        c.lineTo(hx - 6 + (tw + 12) * sw, cy + size * 0.42);
+        c.lineTo(hx - 6, cy + size * 0.52);
+        c.closePath();
+        c.fill();
+        c.restore();
+        say(c, word, hx, cy + 2, size, NOTE.ink, { align: 'left' });
+        mark(c, w / 2 - tw / 2 - 18, cy, 18, hit ? 'cross' : 'tick', clamp((t - this.clash.at - 0.55) / 0.3, 0, 1));
+        // the two scores as number lines under the word
+        const bw = Math.min(200, w - 140), bx = (w - bw) / 2 + 6;
         const meter = (label: string, v: number, y: number, col2: string) => {
-          text(c, label, bx - 10, y, 13, 'rgba(255,255,255,.8)', { weight: 600, align: 'right', alpha: rk });
+          c.save();
           c.globalAlpha = rk;
-          rr(c, bx, y - 6, bw, 12, 6);
-          c.fillStyle = 'rgba(255,255,255,.12)';
-          c.fill();
-          rr(c, bx, y - 6, Math.max(12, (bw * v * easeOut(rk)) / 100), 12, 6);
+          say(c, label, bx - 10, y, 14, NOTE.ink, { align: 'right' });
+          c.globalCompositeOperation = 'multiply';
           c.fillStyle = col2;
-          c.fill();
-          c.globalAlpha = 1;
-          text(c, `${v}%`, bx + bw + 10, y, 13, '#fff', { weight: 700, align: 'left', alpha: rk });
+          c.fillRect(bx, y - 7, (bw * v * easeOut(rk)) / 100, 12);
+          c.globalCompositeOperation = 'source-over';
+          c.strokeStyle = NOTE.ink;
+          c.lineWidth = 1;
+          c.beginPath();
+          c.moveTo(bx, y + 5.5);
+          c.lineTo(bx + bw, y + 5.5);
+          for (let i = 0; i <= 10; i++) {
+            const x = Math.round(bx + (bw * i) / 10) + 0.5;
+            c.moveTo(x, y + 5.5);
+            c.lineTo(x, y + (i % 5 === 0 ? -2 : 1.5));
+          }
+          c.stroke();
+          say(c, `${v}%`, bx + bw + 8, y, 14, NOTE.ink, { align: 'left' });
+          c.restore();
         };
-        meter('Cast', this.clash.acc, h / 2 + 52, rune.col);
-        meter('Block', this.clash.blk, h / 2 + 76, '#4CC9F0');
+        meter('Cast', this.clash.acc, cy + 44, NOTE.yellow);
+        meter('Block', this.clash.blk, cy + 70, NOTE.green);
       }
     }
-    if (this.inked.length > 1) ink(this.inked, rune.col);
-    if (this.drawing.length > 1) ink(this.drawing, rune.col);
-    text(c, line, w / 2, py - 18, 15, '#fff', { weight: 600, shadow: true });
-    if (s.ph !== 'clash') timeBar(c, w, (s.ends - now) / (s.ph === 'cast' ? CAST_MS : BLOCK_MS), rune.col, h / 2 + ps / 2 + 14);
-    text(c, `Round ${s.round + 1}`, 14, 20, 12, 'rgba(255,255,255,.6)', { align: 'left' });
-    if (!meIn && (s.ins > 0 || s.bet >= 0)) text(c, `Right calls ${s.ins}`, w - 14, 20, 12, '#FFD23F', { align: 'right', weight: 600 });
-    vignette(c, w, h, 0.45);
-    banner(c, w, h, this.bannerText, (t - this.bannerAt) / 1.3, '#fff', 38);
+    if (this.inked.length > 1) pen(this.inked);
+    if (this.drawing.length > 1) pen(this.drawing);
+    say(c, line, w / 2, py - 20, 16, NOTE.ink);
+    if (s.ph !== 'clash') {
+      // time: a measuring line under the pad, highlighter fills what is left
+      const k = clamp((s.ends - now) / (s.ph === 'cast' ? CAST_MS : BLOCK_MS), 0, 1), ty = Math.round(h / 2 + ps / 2 + 14);
+      c.save();
+      c.globalCompositeOperation = 'multiply';
+      c.fillStyle = k < 0.15 && Math.floor(t * 5) % 2 ? NOTE.pink : hl;
+      c.fillRect(20, ty - 8, (w - 40) * k, 8);
+      c.restore();
+      c.strokeStyle = NOTE.ink;
+      c.lineWidth = 1;
+      c.beginPath();
+      c.moveTo(20, ty + 0.5);
+      c.lineTo(w - 20, ty + 0.5);
+      for (let i = 0; i <= 20; i++) {
+        const x = Math.round(20 + ((w - 40) * i) / 20) + 0.5;
+        c.moveTo(x, ty + 0.5);
+        c.lineTo(x, ty - (i % 5 === 0 ? 7 : 4));
+      }
+      c.stroke();
+    }
+    say(c, `Round ${s.round + 1}`, 14, 20, 14, NOTE.ink, { align: 'left' });
+    if (!meIn && (s.ins > 0 || s.bet >= 0)) {
+      const txt = `Right calls ${s.ins}`;
+      c.font = `700 14px ${HEAD}`;
+      const tw = c.measureText(txt.toUpperCase()).width;
+      c.save();
+      c.globalCompositeOperation = 'multiply';
+      c.fillStyle = NOTE.yellow;
+      c.fillRect(w - 18 - tw, 12, tw + 8, 17);
+      c.restore();
+      say(c, txt, w - 14, 20, 14, NOTE.ink, { align: 'right' });
+    }
+    penBanner(c, w, h / 2, this.bannerText, t - this.bannerAt, 1.3, 36);
   }
 }
+
+/** Each rune's highlighter (the RUNES colours stay as data; the page uses the three highlighters). */
+const RUNE_HL = [NOTE.pink, NOTE.yellow, NOTE.green, NOTE.green, NOTE.pink, NOTE.yellow];
+
+/** A highlighter swipe along a rune's path, under the pencil guide. */
+function hlSwipe(c: C2D, px: number, py: number, ps: number, pts: Pt[], col: string): void {
+  c.save();
+  c.globalCompositeOperation = 'multiply';
+  c.globalAlpha = 0.55;
+  c.strokeStyle = col;
+  c.lineWidth = 22;
+  c.lineCap = 'butt';
+  c.lineJoin = 'round';
+  strokePath(c, pts, px, py, ps);
+  c.stroke();
+  c.restore();
+}
+
+/** A highlighter ring behind someone (multiply). */
+function hlRing(c: C2D, x: number, y: number, r: number, col: string, wdt: number): void {
+  c.save();
+  c.globalCompositeOperation = 'multiply';
+  c.strokeStyle = col;
+  c.lineWidth = wdt;
+  c.beginPath();
+  c.ellipse(x, y, r * 1.05, r * 0.95, 0.3, 0, TAU);
+  c.stroke();
+  c.restore();
+}
+
+/** A hand-drawn pen circle: one loop that overshoots its start a little. */
+function penCircle(c: C2D, x: number, y: number, r: number, col: string, lw: number, seed: number): void {
+  const a0 = hash(seed * 11) * TAU;
+  c.strokeStyle = col;
+  c.lineWidth = lw;
+  c.lineCap = 'round';
+  c.beginPath();
+  for (let i = 0; i <= 28; i++) {
+    const a = a0 + (i / 26) * TAU, k = 1 + (i / 28) * 0.07 + Math.sin(a * 3 + seed) * 0.015;
+    const px = x + Math.cos(a) * r * k, py = y + Math.sin(a) * r * k * 0.96;
+    i ? c.lineTo(px, py) : c.moveTo(px, py);
+  }
+  c.stroke();
+}
+
+/** A tick or a red-pen cross, drawn stroke by stroke as k goes 0 to 1. */
+function mark(c: C2D, x: number, y: number, r: number, kind: 'tick' | 'cross', k: number): void {
+  if (k <= 0) return;
+  c.save();
+  c.lineCap = 'round';
+  c.lineJoin = 'round';
+  c.lineWidth = 5;
+  c.strokeStyle = kind === 'tick' ? NOTE.pen : RED_PEN;
+  c.beginPath();
+  if (kind === 'tick') {
+    const a = clamp(k / 0.35, 0, 1), b = clamp((k - 0.35) / 0.65, 0, 1);
+    c.moveTo(x - r, y);
+    c.lineTo(x - r + r * 0.7 * a, y + r * 0.7 * a);
+    if (b > 0) c.lineTo(x - r * 0.3 + r * 1.3 * b, y + r * 0.7 - r * 1.6 * b);
+  } else {
+    const a = clamp(k / 0.5, 0, 1), b = clamp((k - 0.5) / 0.5, 0, 1);
+    c.moveTo(x - r, y - r);
+    c.lineTo(x - r + 2 * r * a, y - r + 2 * r * a);
+    if (b > 0) {
+      c.moveTo(x + r, y - r);
+      c.lineTo(x + r - 2 * r * b, y - r + 2 * r * b);
+    }
+  }
+  c.stroke();
+  c.restore();
+}
+
+/** A player drawn in pen: flat ink-coloured disc, navy outline, dot eyes looking toward the pad. */
+function inkChap(c: C2D, x: number, y: number, r: number, col: string, t: number, seed: number, look: number, smile: boolean): void {
+  c.save();
+  c.translate(x, y);
+  c.beginPath();
+  c.arc(0, 0, r, 0, TAU);
+  c.fillStyle = col;
+  c.fill();
+  c.strokeStyle = NOTE.ink;
+  c.lineWidth = 2.5;
+  c.stroke();
+  const blink = Math.sin(t * 1.7 + seed * 2.3) > 0.985, ly = look * r * 0.12;
+  c.fillStyle = NOTE.ink;
+  for (const sx of [-1, 1]) {
+    c.beginPath();
+    c.ellipse(sx * r * 0.32, -r * 0.12 + ly, r * 0.1, blink ? r * 0.03 : r * 0.15, 0, 0, TAU);
+    c.fill();
+  }
+  c.lineWidth = 2;
+  c.lineCap = 'round';
+  c.beginPath();
+  if (smile) c.arc(0, r * 0.2 + ly, r * 0.28, 0.2 * Math.PI, 0.8 * Math.PI);
+  else {
+    c.moveTo(-r * 0.22, r * 0.38 + ly);
+    c.lineTo(r * 0.22, r * 0.38 + ly);
+  }
+  c.stroke();
+  c.restore();
+}
+
+/** Big moments: written on left to right in pen, then a highlighter sweeps behind it. */
+function penBanner(c: C2D, w: number, y: number, s: string, age: number, life: number, size: number): void {
+  if (!s || age < 0 || age > life) return;
+  c.font = `700 ${size}px ${HEAD}`;
+  const t = s.toUpperCase();
+  let tw = c.measureText(t).width;
+  if (tw > w - 40) {
+    size *= (w - 40) / tw;
+    c.font = `700 ${size}px ${HEAD}`;
+    tw = c.measureText(t).width;
+  }
+  const write = clamp(age / 0.35, 0, 1), sweep = clamp((age - 0.25) / 0.25, 0, 1), out = clamp((age - life + 0.3) / 0.3, 0, 1);
+  const x0 = w / 2 - tw / 2, bh = size * 1.7;
+  c.save();
+  c.globalAlpha = 1 - out;
+  c.fillStyle = NOTE.paper;
+  c.fillRect(x0 - 18, y - bh / 2, tw + 36, bh);
+  c.strokeStyle = NOTE.ink;
+  c.lineWidth = 1.5;
+  c.strokeRect(x0 - 18, y - bh / 2, tw + 36, bh);
+  c.globalCompositeOperation = 'multiply';
+  c.fillStyle = NOTE.yellow;
+  const e = 1 - Math.pow(1 - sweep, 3);
+  c.beginPath();
+  c.moveTo(x0 - 6, y - size * 0.42);
+  c.lineTo(x0 - 6 + (tw + 12) * e, y - size * 0.55);
+  c.lineTo(x0 - 6 + (tw + 12) * e, y + size * 0.45);
+  c.lineTo(x0 - 6, y + size * 0.55);
+  c.closePath();
+  c.fill();
+  c.globalCompositeOperation = 'source-over';
+  c.beginPath();
+  c.rect(x0 - 2, y - size, (tw + 4) * write, size * 2);
+  c.clip();
+  c.textAlign = 'left';
+  c.textBaseline = 'middle';
+  c.fillStyle = NOTE.ink;
+  c.fillText(t, x0, y + 1);
+  c.restore();
+}
+
+const RED_PEN = '#D7263D';
 
 export const runeDuel: GameDef = {
   id: 'rune',

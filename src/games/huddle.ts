@@ -3,7 +3,8 @@
 // see-saw to fling a friend up a cliff, and let the one blob whose colour matches the glass wall through.
 // The level clears only when the whole huddle stands at the door.
 
-import { FONT, TAU, bg, blob, clamp, glow, hash, mix, rgba, rr, shade, text, vignette, type C2D } from '../render/draw.ts';
+import { TAU, clamp, hash, mix, rgba, rr, shade, type C2D } from '../render/draw.ts';
+import { HEAD, SHAPES, block, chap, circlePath, cut, disc, ink, paper, rectPath, say as sayT } from '../render/theme.ts';
 import { rankByScore, rng, type GameDef, type HostApi, type HostGame, type View, type ViewCtx } from './api.ts';
 import { DELAY, Interp, banner, playerById, pointer, timeBar } from './kit.ts';
 
@@ -675,8 +676,10 @@ class HuddleHost implements HostGame {
 // ---- view ------------------------------------------------------------------------------------------
 
 interface Anim { sq: number; lastG: boolean; lastVy: number; x: number; y: number }
-const SKY = [['#ff9a8b', '#7b4397', '#1d1442'], ['#5ee7df', '#3a6ea5', '#14213d'], ['#ffd23f', '#e0577e', '#2b1640'], ['#a8ff78', '#2b8a8a', '#0f2027'], ['#c3a6ff', '#3b2f8f', '#0b0b23']];
-const TILE = ['#7d5bd6', '#3d8fd1', '#d2507c', '#2f9c82', '#6c63d9'];
+/** Level ground in Shapes inks, one per level, with the colour of its top cap. */
+const TILE = [SHAPES.cobalt, SHAPES.mint, SHAPES.tomato, '#7A3CFF', SHAPES.cobalt];
+const CAP = [SHAPES.sun, SHAPES.pink, SHAPES.sun, SHAPES.mint, SHAPES.pink];
+const K = SHAPES.ink;
 
 class HuddleView implements View {
   ctx!: ViewCtx;
@@ -830,11 +833,11 @@ class HuddleView implements View {
     } else if (e.e === 'key') {
       ctx.sound.coin();
       const [x, y] = posOf(e.id);
-      ctx.fx.burst(x, y, '#FFD23F', 16, 180);
+      ctx.fx.burst(x, y, SHAPES.sun, 16, 180);
       ctx.fx.float(e.id === ctx.me ? 'You have the key' : `${name(e.id)} has the key`, x, y - 30, '#FFD23F', 16);
     } else if (e.e === 'unlock') {
       ctx.sound.win();
-      ctx.fx.flash('#FFD23F', 0.25);
+      ctx.fx.flash(SHAPES.sun, 0.25);
       say('Door open!', '#FFD23F');
     } else if (e.e === 'gate') {
       if (e.open) {
@@ -852,7 +855,7 @@ class HuddleView implements View {
       ctx.sound.bounce(0.6);
       ctx.fx.shake(10);
       const [x, y] = this.scr(e.x, ROWS - 1);
-      ctx.fx.burst(x, y, '#FF9F1C', 26, 300);
+      ctx.fx.burst(x, y, SHAPES.tomato, 26, 300);
       if (e.ids.includes(ctx.me)) {
         say('Wheee!', '#FF9F1C');
         ctx.sound.buzz(60);
@@ -883,8 +886,7 @@ class HuddleView implements View {
     this.w = w;
     this.h = h;
     const { ctx } = this, s = this.s, lv = this.lv;
-    const sky = SKY[(s?.lv ?? 0) % SKY.length];
-    bg(c, w, h, sky[0], sky[1], sky[2]);
+    paper(c, w, h, SHAPES.paper);
     if (!s || !lv) return;
     const now = ctx.clock();
     // players: everyone else blends between snapshots; my own blob runs ahead on the newest one
@@ -952,7 +954,7 @@ class HuddleView implements View {
     this.view = { ox, oy, ts };
     const X = (x: number) => ox + x * ts, Y = (y: number) => oy + y * ts;
     // far scenery: soft hills in two layers that drift slower than the level
-    for (const [layer, col, amp, base2] of [[0.2, 'rgba(255,255,255,.07)', 0.9, 0.55], [0.45, 'rgba(10,0,30,.22)', 0.7, 0.7]] as const) {
+    for (const [layer, col, amp, base2] of [[0.2, '#EAE3D6', 0.9, 0.55], [0.45, '#E0D7C6', 0.7, 0.7]] as const) {
       c.fillStyle = col;
       c.beginPath();
       c.moveTo(0, h);
@@ -966,7 +968,7 @@ class HuddleView implements View {
     }
     for (let k = 0; k < 22; k++) {
       const px = (hash(k) * w * 1.5 - (ox * 0.1) + t * (4 + hash(k + 4) * 8)) % (w + 20), py = oy + hash(k + 2) * ROWS * ts * 0.8 + Math.sin(t + k) * 6;
-      c.fillStyle = `rgba(255,255,255,${0.1 + 0.15 * hash(k + 6)})`;
+      c.fillStyle = hash(k + 6) > 0.5 ? '#D6CCBA' : '#E6B9C8';
       c.beginPath();
       c.arc((px + w + 20) % (w + 20) - 10, py, 1 + hash(k + 1) * 1.8, 0, TAU);
       c.fill();
@@ -977,32 +979,38 @@ class HuddleView implements View {
     // exit door
     {
       const [ex, ey] = lv.exit, dx = X(ex + 0.5), dy = Y(ey + 1), dw = ts * 1.5, dh = ts * 2.1;
-      glow(c, dx, dy - dh / 2, ts * 2.6, s.open ? '#3DDC97' : '#FFD23F', s.open ? 0.5 + Math.sin(t * 3) * 0.15 : 0.25);
-      c.save();
-      rr(c, dx - dw / 2 - 4, dy - dh - 4, dw + 8, dh + 4, dw / 2);
-      c.fillStyle = '#3a2a55';
+      const pop = s.open ? 1 + 0.04 * Math.sin(t * 6) : 1;
+      c.beginPath();
+      c.moveTo(dx - dw / 2 * pop, dy);
+      c.lineTo(dx - dw / 2 * pop, dy - dh + dw / 2);
+      c.arc(dx, dy - dh + dw / 2, dw / 2 * pop, Math.PI, 0);
+      c.lineTo(dx + dw / 2 * pop, dy);
+      c.closePath();
+      cut(c, s.open ? SHAPES.mint : SHAPES.cobalt, { line: 4, shadow: 5 });
+      c.beginPath();
+      c.arc(dx, dy - dh + dw / 2, dw * 0.28, Math.PI, 0);
+      c.closePath();
+      c.fillStyle = s.open ? SHAPES.sun : SHAPES.paper;
       c.fill();
-      rr(c, dx - dw / 2, dy - dh, dw, dh, dw / 2 - 2);
-      const dg = c.createLinearGradient(0, dy - dh, 0, dy);
-      dg.addColorStop(0, s.open ? '#bfffe6' : '#6b4f8f');
-      dg.addColorStop(1, s.open ? '#3DDC97' : '#2b1e44');
-      c.fillStyle = dg;
-      c.fill();
-      c.restore();
+      c.lineWidth = 3;
+      c.strokeStyle = K;
+      c.stroke();
       if (!s.open) {
         // padlock
-        const lx = dx, ly = dy - dh * 0.45;
-        c.strokeStyle = '#FFD23F';
-        c.lineWidth = ts * 0.09;
+        const lx = dx, ly = dy - dh * 0.4;
+        c.strokeStyle = K;
+        c.lineWidth = ts * 0.1;
         c.beginPath();
         c.arc(lx, ly - ts * 0.12, ts * 0.2, Math.PI, 0);
         c.stroke();
-        rr(c, lx - ts * 0.28, ly - ts * 0.12, ts * 0.56, ts * 0.42, ts * 0.08);
-        c.fillStyle = '#FFD23F';
-        c.fill();
-      } else text(c, `${s.zone}/${s.ps.length}`, dx, dy - dh - ts * 0.5, Math.max(11, ts * 0.42), '#fff', { weight: 700, shadow: true });
-      c.strokeStyle = rgba(s.open ? '#3DDC97' : '#ffffff', 0.35);
-      c.setLineDash([4, 5]);
+        rectPath(c, lx - ts * 0.3, ly - ts * 0.12, ts * 0.6, ts * 0.44, ts * 0.06);
+        cut(c, SHAPES.sun, { line: 3, shadow: 0 });
+      } else {
+        block(c, dx - ts * 0.8, dy - dh - ts * 0.95, ts * 1.6, ts * 0.7, SHAPES.paper, 3, 3, 3);
+        sayT(c, `${s.zone}/${s.ps.length}`, dx, dy - dh - ts * 0.6, Math.max(12, ts * 0.46), K);
+      }
+      c.strokeStyle = s.open ? SHAPES.mint : '#BDB3A2';
+      c.setLineDash([6, 6]);
       c.lineWidth = 2;
       c.strokeRect(X(ex - 1.5), Y(ey - 1), ts * 4, ts * 2.05);
       c.setLineDash([]);
@@ -1010,17 +1018,12 @@ class HuddleView implements View {
     // earth under the level, so the ground has weight
     {
       const gcol = TILE[s.lv % TILE.length], gy = Y(ROWS);
-      const eg = c.createLinearGradient(0, gy, 0, h);
-      eg.addColorStop(0, shade(gcol, -0.45));
-      eg.addColorStop(1, shade(gcol, -0.8));
-      c.fillStyle = eg;
+      c.fillStyle = shade(gcol, -0.35);
       c.fillRect(0, gy - 1, w, h - gy + 1);
+      c.fillStyle = shade(gcol, -0.5);
       for (let k = 0; k < 18; k++) {
         const px2 = ((hash(k * 3) * lv.w) * ts + ox) % (lv.w * ts), py2 = gy + 10 + hash(k * 5) * (h - gy);
-        c.fillStyle = 'rgba(255,255,255,.04)';
-        c.beginPath();
-        c.arc(px2, py2, 2 + hash(k) * 4, 0, TAU);
-        c.fill();
+        c.fillRect(px2, py2, 4 + hash(k) * 8, 4 + hash(k) * 8);
       }
     }
     // tiles
@@ -1039,18 +1042,18 @@ class HuddleView implements View {
           c.rect(sx, sy, ts, ts);
           c.clip();
           const gy = sy - k * ts * 0.92;
-          const gg = c.createLinearGradient(sx, 0, sx + ts, 0);
-          gg.addColorStop(0, '#5a6a8a');
-          gg.addColorStop(0.5, '#c9d6ef');
-          gg.addColorStop(1, '#4a5674');
-          c.fillStyle = gg;
-          c.fillRect(sx + ts * 0.18, gy, ts * 0.64, ts);
-          c.fillStyle = 'rgba(0,0,0,.25)';
-          for (let k2 = 0; k2 < 3; k2++) c.fillRect(sx + ts * 0.18, gy + ts * (0.2 + k2 * 0.3), ts * 0.64, ts * 0.05);
+          rectPath(c, sx + ts * 0.2, gy, ts * 0.6, ts + 2);
+          cut(c, SHAPES.ink, { line: 0, shadow: 0 });
+          c.fillStyle = SHAPES.sun;
+          for (let k2 = 0; k2 < 2; k2++) c.fillRect(sx + ts * 0.28, gy + ts * (0.2 + k2 * 0.45), ts * 0.44, ts * 0.16);
           c.restore();
-          if (flashK > 0) glow(c, sx + ts / 2, sy + ts / 2, ts, '#ffffff', flashK * 0.6);
+          if (flashK > 0) {
+            c.strokeStyle = SHAPES.sun;
+            c.lineWidth = 4 * flashK;
+            c.strokeRect(sx - 2, sy - 2, ts + 4, ts + 4);
+          }
           const pl = lv.plates[gi];
-          if (pl && s.g[gi] > 0 && s.g[gi] < 1 && y === pl.row) glow(c, sx + ts / 2, sy, ts, '#FF9F1C', 0.4);
+          if (pl && s.g[gi] > 0 && s.g[gi] < 1 && y === pl.row) disc(c, sx + ts / 2, sy, ts * 0.18, SHAPES.tomato, 2, 0);
           continue;
         }
         if (ch === 'c') {
@@ -1058,12 +1061,12 @@ class HuddleView implements View {
           if (k > 0.95) continue;
           c.save();
           c.globalAlpha = 1 - k;
-          c.fillStyle = rgba(chosenCol, 0.38);
+          c.fillStyle = rgba(ink(chosenCol), 0.3);
           c.fillRect(sx + ts * 0.1, sy, ts * 0.8, ts);
-          c.strokeStyle = rgba(chosenCol, 0.9);
-          c.lineWidth = 2;
+          c.strokeStyle = K;
+          c.lineWidth = 3;
           c.strokeRect(sx + ts * 0.1, sy, ts * 0.8, ts);
-          c.fillStyle = 'rgba(255,255,255,.35)';
+          c.fillStyle = '#FFFFFF';
           const sh = ((t * 0.8 + y * 0.13) % 1) * ts;
           c.fillRect(sx + ts * 0.25, sy + sh * 0.6, ts * 0.12, ts * 0.4);
           c.restore();
@@ -1071,7 +1074,7 @@ class HuddleView implements View {
         }
         if (!solid(lv, terr, x, y, -99) && ch !== 'h') {
           if (ch === 's') {
-            c.strokeStyle = 'rgba(255,255,255,.12)';
+            c.strokeStyle = '#CFC5B3';
             c.setLineDash([3, 4]);
             c.strokeRect(sx + 2, sy + 2, ts - 4, ts * 0.4);
             c.setLineDash([]);
@@ -1081,115 +1084,91 @@ class HuddleView implements View {
         if (ch === 'h') {
           const tp = wallTop(lv, x, terr);
           if (y < tp) continue;
-          this.tile(c, sx, sy, ts, '#e6a23c', y === tp, x * 7 + y);
+          this.tile(c, sx, sy, ts, SHAPES.sun, y === tp, x * 7 + y, SHAPES.tomato);
           if (y === tp && !s.sOn) {
             // how tall a tower of blobs it takes
             const need = lv.hk.get(x)!.k, eff = Math.min(need, Math.max(1, s.act));
-            text(c, `tower of ${eff}`, sx + ts / 2, sy - ts * 0.55, Math.max(10, ts * 0.34), '#FFD23F', { weight: 700, shadow: true });
+            sayT(c, `tower of ${eff}`, sx + ts / 2, sy - ts * 0.55, Math.max(12, ts * 0.42), K, { shadow: SHAPES.sun, dx: 2 });
           }
           continue;
         }
         if (ch === 's' || ch === 'f') {
-          rr(c, sx + 1, sy, ts - 2, ts * 0.45, ts * 0.12);
-          c.fillStyle = '#c98b4a';
-          c.fill();
-          c.fillStyle = 'rgba(255,255,255,.3)';
-          c.fillRect(sx + 3, sy + 2, ts - 6, ts * 0.08);
+          rectPath(c, sx + 1, sy, ts - 2, ts * 0.4, ts * 0.06);
+          cut(c, SHAPES.pink, { line: 2.5, shadow: 3 });
           continue;
         }
         const topEdge = y === 0 || !solid(lv, terr, x, y - 1, -99) || lv.g[y - 1][x] === 'P' || lv.g[y - 1][x] === 'Q';
-        this.tile(c, sx, sy, ts, tileCol, topEdge, x * 13 + y * 7);
+        const open = (xx: number) => xx >= 0 && xx < lv.w && !solid(lv, terr, xx, y, -99);
+        this.tile(c, sx, sy, ts, tileCol, topEdge, x * 13 + y * 7, CAP[s.lv % CAP.length], open(x - 1), open(x + 1));
       }
     // the glass wall wears its one blob's name
     const gcx = lv.g[5].indexOf('c');
     if (gcx >= 0 && (s.g[0] ?? 0) < 0.5) {
       const nm = s.ch === ctx.me ? 'You only' : `${playerById(ctx, s.ch).name.slice(0, 8)} only`, gx = X(gcx + 0.5), gy = Y(6.5);
       c.save();
-      c.font = `700 ${Math.round(Math.max(11, ts * 0.36))}px ${FONT}`;
-      const tw = c.measureText(nm).width + ts * 1.1;
-      rr(c, gx - tw / 2, gy - ts * 0.38, tw, ts * 0.76, ts * 0.38);
-      c.fillStyle = 'rgba(10,6,30,.7)';
-      c.fill();
-      c.strokeStyle = chosenCol;
-      c.lineWidth = 2;
-      c.stroke();
+      c.font = `700 ${Math.round(Math.max(12, ts * 0.42))}px ${HEAD}`;
+      const tw = c.measureText(nm.toUpperCase()).width + ts * 1.1;
       c.restore();
-      blob(c, gx - tw / 2 + ts * 0.38, gy, ts * 0.22, chosenCol, t, { shadow: false, seed: s.ch });
-      text(c, nm, gx + ts * 0.2, gy + 0.5, Math.max(11, ts * 0.36), '#fff', { weight: 700 });
+      block(c, gx - tw / 2, gy - ts * 0.38, tw, ts * 0.76, SHAPES.paper, 3, 3, 3);
+      chap(c, gx - tw / 2 + ts * 0.38, gy, ts * 0.2, ink(chosenCol), t, { line: 2, shadow: 1.5 });
+      sayT(c, nm, gx + ts * 0.2, gy + 0.5, Math.max(12, ts * 0.42), K);
     }
     // see-saw: a plank over its pivot that tips toward the stomp
     if (lv.see >= 0) {
       const px = X(lv.see + 0.5), py = Y(ROWS - 1) - ts * 0.02, ang = s.tilt * 0.12;
-      c.fillStyle = '#4a3a60';
       c.beginPath();
       c.moveTo(px, py - ts * 0.05);
       c.lineTo(px + ts * 0.45, Y(ROWS - 1) + ts * 0.3);
       c.lineTo(px - ts * 0.45, Y(ROWS - 1) + ts * 0.3);
       c.closePath();
-      c.fill();
+      cut(c, SHAPES.ink, { line: 0, shadow: 0 });
       c.save();
       c.translate(px, py);
       c.rotate(ang);
-      const pg = c.createLinearGradient(0, -ts * 0.2, 0, ts * 0.2);
-      pg.addColorStop(0, '#ffc46b');
-      pg.addColorStop(1, '#c86b1e');
-      rr(c, -ts * 3.5, -ts * 0.11, ts * 7, ts * 0.22, ts * 0.1);
-      c.fillStyle = pg;
-      c.fill();
-      for (const side of [-1, 1]) {
-        c.fillStyle = side < 0 ? 'rgba(255,77,109,.8)' : 'rgba(76,201,240,.8)';
-        c.beginPath();
-        c.arc(side * ts * 2, 0, ts * 0.12, 0, TAU);
-        c.fill();
-      }
+      rectPath(c, -ts * 3.5, -ts * 0.13, ts * 7, ts * 0.26, ts * 0.06);
+      cut(c, SHAPES.sun, { line: 3, shadow: 3 });
+      for (const side of [-1, 1]) disc(c, side * ts * 2, 0, ts * 0.13, side < 0 ? SHAPES.tomato : SHAPES.cobalt, 2, 0);
       c.restore();
-      text(c, 'stomp here', X(lv.see - 1.5), Y(ROWS - 1) + ts * 0.62, Math.max(10, ts * 0.3), '#fff', { weight: 700, shadow: true });
-      text(c, 'fly from here', X(lv.see + 2.5), Y(ROWS - 1) + ts * 0.62, Math.max(10, ts * 0.3), '#fff', { weight: 700, shadow: true });
+      sayT(c, 'stomp here', X(lv.see - 1.5), Y(ROWS - 1) + ts * 0.62, Math.max(11, ts * 0.36), '#FFFFFF');
+      sayT(c, 'fly from here', X(lv.see + 2.5), Y(ROWS - 1) + ts * 0.62, Math.max(11, ts * 0.36), '#FFFFFF');
     }
     // plates: glow brighter as more blobs crowd on
     lv.plates.forEach((p, i) => {
       const n = s.pc[i] ?? 0, need = s.pn[i] ?? 1, k = clamp(n / need, 0, 1), done = (s.g[i] ?? 0) > 0.5;
       const px = X(p.x0), py = Y(p.row + 1), pw = (p.x1 - p.x0) * ts;
-      const col = done ? '#3DDC97' : '#FF9F1C';
-      glow(c, px + pw / 2, py, pw * 0.7, col, 0.2 + k * 0.5);
-      rr(c, px + 2, py - ts * 0.16 + k * ts * 0.06, pw - 4, ts * 0.2, ts * 0.08);
-      c.fillStyle = shade(col, -0.1 + k * 0.3);
-      c.fill();
+      const col = done ? SHAPES.mint : SHAPES.sun;
+      rectPath(c, px + 2, py - ts * 0.2 + k * ts * 0.07, pw - 4, ts * 0.22, ts * 0.04);
+      cut(c, col, { line: 3, shadow: Math.max(0, 4 - k * 4) });
+      if (!done && k > 0) {
+        c.fillStyle = SHAPES.tomato;
+        c.fillRect(px + 4, py - ts * 0.2 + k * ts * 0.07 + 2, (pw - 8) * k, ts * 0.22 - 4);
+      }
       const hl = s.ph === 'play' ? s.hl?.[i] ?? 0 : 0;
       if (hl > 0) {
         // the gate is about to slam: count it down over the gate itself
         const gx = X(p.gx + 0.5), gy = Y(p.row - 3.6);
-        glow(c, gx, gy, ts * 1.4, '#FF4D6D', 0.5);
-        text(c, hl.toFixed(1), gx, gy, Math.max(14, ts * 0.6), '#fff', { weight: 700, shadow: true });
+        disc(c, gx, gy, ts * 0.62, SHAPES.tomato, 3, 4);
+        sayT(c, hl.toFixed(1), gx, gy + 1, Math.max(15, ts * 0.62), '#FFFFFF');
       }
-      text(c, hl > 0 ? 'run!' : `${n}/${need}`, px + pw / 2, py + ts * 0.5, Math.max(11, ts * 0.4), done ? '#3DDC97' : '#fff', { weight: 700, shadow: true });
+      sayT(c, hl > 0 ? 'run!' : `${n}/${need}`, px + pw / 2, py + ts * 0.5, Math.max(13, ts * 0.46), '#FFFFFF', { shadow: K, dx: 2 });
     });
     // the crate
     if (s.b) {
       const it2 = this.interp.at(now - DELAY), ba = it2?.a.b, bb = it2?.b.b ?? s.b, kk = it2 ? clamp(it2.k, 0, 1) : 1;
       const bx = ba ? mix(ba[0], bb[0], kk) : bb[0], by = ba ? mix(ba[1], bb[1], kk) : bb[1];
       const sx = X(bx), sy = Y(by), sz = ts * 2;
-      c.save();
-      c.shadowColor = 'rgba(0,0,0,.4)';
-      c.shadowBlur = 10;
-      c.shadowOffsetY = 4;
-      rr(c, sx, sy, sz, sz, ts * 0.2);
-      const cg = c.createLinearGradient(0, sy, 0, sy + sz);
-      cg.addColorStop(0, '#d9a066');
-      cg.addColorStop(1, '#8a5a2b');
-      c.fillStyle = cg;
-      c.fill();
-      c.restore();
-      c.strokeStyle = 'rgba(60,30,10,.6)';
-      c.lineWidth = ts * 0.1;
+      rectPath(c, sx, sy, sz, sz, ts * 0.08);
+      cut(c, SHAPES.tomato, { line: 4, shadow: 5 });
+      c.strokeStyle = K;
+      c.lineWidth = Math.max(2, ts * 0.1);
       c.strokeRect(sx + ts * 0.25, sy + ts * 0.25, sz - ts * 0.5, sz - ts * 0.5);
       c.beginPath();
       c.moveTo(sx + ts * 0.25, sy + ts * 0.25);
       c.lineTo(sx + sz - ts * 0.25, sy + sz - ts * 0.25);
       c.stroke();
       const pushers = s.ps.filter((p) => p[5] & 64).length;
-      text(c, `${pushers}/${s.bn}`, sx + sz / 2, sy - ts * 0.45, Math.max(11, ts * 0.42), pushers >= s.bn ? '#3DDC97' : '#fff', { weight: 700, shadow: true });
-      text(c, 'push', sx + sz / 2, sy + sz / 2, Math.max(9, ts * 0.32), 'rgba(255,240,220,.85)', { weight: 700 });
+      sayT(c, `${pushers}/${s.bn}`, sx + sz / 2, sy - ts * 0.45, Math.max(13, ts * 0.5), pushers >= s.bn ? SHAPES.mint : K, { shadow: pushers >= s.bn ? K : undefined, dx: 2 });
+      sayT(c, 'push', sx + sz / 2, sy + sz * 0.72, Math.max(11, ts * 0.36), '#FFFFFF');
     }
     // key on the ground
     if (s.key && s.key[2] < 0) this.drawKey(c, X(s.key[0] + 0.3), Y(s.key[1] + 0.3) + Math.sin(t * 3) * ts * 0.08, ts, t);
@@ -1203,7 +1182,7 @@ class HuddleView implements View {
       if (ground && !a.lastG && a.lastVy > 6) {
         a.sq = 0.28;
         const [dx, dy] = [X(x + PW / 2), Y(y + PH)];
-        for (let k = 0; k < 5; k++) this.dust.push({ x: dx, y: dy, vx: (Math.random() - 0.5) * 80, vy: -Math.random() * 40, life: 0.4, col: '#ffffff' });
+        for (let k = 0; k < 5; k++) this.dust.push({ x: dx, y: dy, vx: (Math.random() - 0.5) * 80, vy: -Math.random() * 40, life: 0.4, col: '#BDB3A2' });
       }
       if (!ground && a.lastG && vy < -5) a.sq = -0.18;
       if (id === ctx.me && ground && t - this.hopAt < 0.06) a.sq = Math.min(a.sq, -0.12); // my own press shows before the host answers
@@ -1214,19 +1193,28 @@ class HuddleView implements View {
       this.anim.set(id, a);
       const r = ts * 0.47, cx2 = X(x + PW / 2), sq = clamp(a.sq + press - (!ground ? clamp(-vy / 80, -0.1, 0.1) : 0), -0.2, 0.3);
       const cy2 = Y(y + PH) - r * (1 - sq);
-      if (id === ctx.me) glow(c, cx2, cy2, r * 2.4, col, 0.35);
-      if (id === s.ch && lv.g.some((row) => row.includes('c'))) glow(c, cx2, cy2, r * 2, col, 0.4 + Math.sin(t * 6) * 0.2);
+      if (id === s.ch && lv.g.some((row) => row.includes('c'))) {
+        circlePath(c, cx2, cy2, r * (1.45 + Math.sin(t * 6) * 0.1));
+        c.strokeStyle = K;
+        c.lineWidth = 2.5;
+        c.setLineDash([5, 4]);
+        c.stroke();
+        c.setLineDash([]);
+      }
       const face = fl & 8 ? -1 : 1;
-      blob(c, cx2, cy2, r, col, t, { seed: id, squash: sq, lx: face * 0.8, ly: !ground ? (vy < 0 ? -0.6 : 0.6) : 0.1, mouth: fl & 4 ? 'smile' : !ground ? 'o' : fl & 16 ? 'flat' : 'smile', shadow: ground });
+      chap(c, cx2, cy2, r, ink(col), t + id, { squash: sq, look: face * 0.8, line: Math.max(2.5, r * 0.18), shadow: ground ? Math.max(2, r * 0.2) : Math.max(2, r * 0.32) });
       if (fl & 2) this.drawKey(c, cx2, cy2 - r * 1.5, ts * 0.8, t);
       const ly = cy2 - r - (fl & 2 ? ts * 0.95 : ts * 0.3);
       // names only where they do not pile on top of each other
       if (id !== ctx.me && ts > 18 && !labels.some(([lx, ly2]) => Math.abs(lx - cx2) < ts * 1.1 && Math.abs(ly2 - ly) < ts * 0.5)) {
         labels.push([cx2, ly]);
-        text(c, playerById(ctx, id).name.slice(0, 6), cx2, ly, Math.max(9, ts * 0.3), 'rgba(255,255,255,.8)', { weight: 600, shadow: true });
+        sayT(c, playerById(ctx, id).name.slice(0, 6), cx2, ly, Math.max(11, ts * 0.36), K);
       }
       if (id === ctx.me) {
-        c.fillStyle = '#fff';
+        c.fillStyle = SHAPES.sun;
+        c.strokeStyle = K;
+        c.lineWidth = 2.5;
+        c.lineJoin = 'round';
         c.beginPath();
         const ay = cy2 - r - (fl & 2 ? ts * 1.1 : ts * 0.35) + Math.sin(t * 5) * 2;
         c.moveTo(cx2 - 6, ay - 7);
@@ -1234,6 +1222,7 @@ class HuddleView implements View {
         c.lineTo(cx2, ay);
         c.closePath();
         c.fill();
+        c.stroke();
       }
     }
     // dust puffs
@@ -1252,59 +1241,56 @@ class HuddleView implements View {
       const sx = X(p[1] + PW / 2);
       if (sx > -4 && sx < w + 4) continue;
       const col = playerById(ctx, p[0]).color, ex = sx < 0 ? 16 : w - 16, ey = clamp(Y(p[2]), top + 20, h - bottomUi);
-      c.fillStyle = col;
+      c.fillStyle = ink(col);
+      c.strokeStyle = K;
+      c.lineWidth = 2.5;
       c.beginPath();
       c.moveTo(ex + (sx < 0 ? -10 : 10), ey);
       c.lineTo(ex, ey - 9);
       c.lineTo(ex, ey + 9);
       c.closePath();
       c.fill();
+      c.stroke();
     }
-    vignette(c, w, h, 0.35);
 
     // HUD
     const lvK = s.ph === 'play' ? (s.ends - now) / (lv.time * 1000) : 0;
-    timeBar(c, w, lvK, '#FFD23F');
-    rr(c, 12, 18, w - 24, 72, 18);
-    c.fillStyle = 'rgba(10,6,30,.55)';
-    c.fill();
-    text(c, `${s.lv + 1}/${LEVELS}  ${lv.name}`, 28, 40, 19, '#fff', { align: 'left', weight: 700 });
+    timeBar(c, w, lvK, SHAPES.sun);
+    block(c, 12, 18, w - 24, 72, SHAPES.paper, 4, 4, 5);
     const left = Math.max(0, Math.ceil((s.ends - now) / 1000)), totalLeft = Math.max(0, Math.ceil((s.t0 + TOTAL * 1000 - now) / 1000));
-    text(c, s.ph === 'play' ? `${left}s` : '', w - 28, 40, 19, left <= 5 ? '#FF4D6D' : '#FFD23F', { align: 'right', weight: 700 });
-    text(c, `${s.cl} cleared · game ${Math.floor(totalLeft / 60)}:${String(totalLeft % 60).padStart(2, '0')}`, w - 72, 41, 11, 'rgba(255,255,255,.55)', { align: 'right' });
+    const title = `${s.lv + 1}/${LEVELS}  ${lv.name}`, sub2 = `${s.cl} cleared · game ${Math.floor(totalLeft / 60)}:${String(totalLeft % 60).padStart(2, '0')}`;
+    c.font = `700 12px ${HEAD}`;
+    const subW = c.measureText(sub2.toUpperCase()).width;
+    c.font = `700 22px ${HEAD}`;
+    const titleK = Math.min(1, (w - 80 - subW - 14 - 28) / Math.max(1, c.measureText(title.toUpperCase()).width));
+    sayT(c, title, 28, 41, 22 * titleK, K, { align: 'left' });
+    sayT(c, s.ph === 'play' ? `${left}s` : '', w - 28, 41, 22, left <= 5 ? SHAPES.tomato : SHAPES.cobalt, { align: 'right' });
+    sayT(c, sub2, w - 80, 42, 12, '#6E665A', { align: 'right' });
     let hint = lv.hint;
     if (lv.g.some((row) => row.includes('c')) && (s.g[0] ?? 0) < 0.5) hint = s.ch === ctx.me ? 'Only YOU pass the glass. Step on the switch' : `Only ${playerById(ctx, s.ch).name} can pass the glass wall`;
     else if (s.key && !s.open && s.key[2] >= 0) hint = s.key[2] === ctx.me ? 'Carry the key to the door' : `${playerById(ctx, s.key[2]).name} has the key`;
-    text(c, hint, 28, 68, 12.5, s.ch === ctx.me && hint.startsWith('Only YOU') ? '#FFD23F' : 'rgba(255,255,255,.85)', { align: 'left', max: w - 56 });
+    c.save();
+    c.font = `700 14px ${HEAD}`;
+    const hk = Math.min(1, (w - 56) / Math.max(1, c.measureText(hint.toUpperCase()).width));
+    c.restore();
+    sayT(c, hint, 28, 68, 14 * hk, s.ch === ctx.me && hint.startsWith('Only YOU') ? SHAPES.tomato : K, { align: 'left' });
 
     // controls
     const B = this.btns();
-    c.save();
-    rr(c, 0, h - 190, w, 190, 0);
-    const cg = c.createLinearGradient(0, h - 190, 0, h);
-    cg.addColorStop(0, 'rgba(10,6,30,0)');
-    cg.addColorStop(1, 'rgba(10,6,30,.55)');
-    c.fillStyle = cg;
-    c.fill();
-    c.restore();
+    c.fillStyle = SHAPES.paper;
+    c.fillRect(0, h - 190, w, 190);
+    c.fillStyle = K;
+    c.fillRect(0, h - 190, w, 4);
     const meCol = playerById(ctx, ctx.me).color;
     for (const [k, b] of Object.entries(B)) {
       const on = this.held(k), jumpK = k === 'J' ? clamp(1 - (t - this.hopAt) / 0.18, 0, 1) : 0, sc = on ? 0.92 : 1 + jumpK * 0.05;
       c.save();
       c.translate(b.x, b.y);
       c.scale(sc, sc);
-      if (on) glow(c, 0, 0, b.r * 1.6, meCol, 0.5);
-      c.beginPath();
-      c.arc(0, 0, b.r, 0, TAU);
-      const g = c.createRadialGradient(-b.r * 0.3, -b.r * 0.4, 2, 0, 0, b.r);
-      g.addColorStop(0, on ? shade(meCol, 0.4) : 'rgba(255,255,255,.26)');
-      g.addColorStop(1, on ? shade(meCol, -0.2) : 'rgba(255,255,255,.08)');
-      c.fillStyle = g;
-      c.fill();
-      c.strokeStyle = rgba('#ffffff', on ? 0.7 : 0.3);
-      c.lineWidth = 2;
-      c.stroke();
-      c.fillStyle = '#fff';
+      const lift = on ? 1 : 6;
+      if (on) c.translate(4, 4);
+      disc(c, 0, 0, b.r, on ? ink(meCol) : k === 'J' ? SHAPES.sun : SHAPES.paper, 5, lift);
+      c.fillStyle = on ? '#FFFFFF' : K;
       c.beginPath();
       if (k === 'J') {
         c.moveTo(0, -b.r * 0.38);
@@ -1324,42 +1310,55 @@ class HuddleView implements View {
       c.fill();
       c.restore();
     }
-    text(c, 'JUMP', B.J.x, B.J.y + B.J.r + 16, 12, 'rgba(255,255,255,.55)', { weight: 700 });
+    sayT(c, 'JUMP', B.J.x, B.J.y + B.J.r + 18, 15, K);
     const bk = (t - this.bannerAt) / 1.8;
-    banner(c, w, h * 0.42, this.bannerText, bk, this.bannerCol, 38);
+    banner(c, w, h * 0.42, this.bannerText, bk, this.bannerCol.toLowerCase() === '#ff4d6d' ? SHAPES.tomato : K, 38);
   }
 
-  private tile(c: C2D, x: number, y: number, ts: number, col: string, top: boolean, seed: number): void {
-    const g = c.createLinearGradient(0, y, 0, y + ts);
-    g.addColorStop(0, shade(col, 0.12));
-    g.addColorStop(1, shade(col, -0.32));
-    c.fillStyle = g;
+  private tile(c: C2D, x: number, y: number, ts: number, col: string, top: boolean, seed: number, cap: string, le = false, re = false): void {
+    c.fillStyle = col;
     c.fillRect(x - 0.3, y - 0.3, ts + 0.6, ts + 0.6);
-    c.fillStyle = 'rgba(0,0,0,.12)';
-    c.fillRect(x + ts * 0.15 + hash(seed) * ts * 0.4, y + ts * 0.45 + hash(seed + 1) * ts * 0.3, ts * 0.18, ts * 0.12);
-    if (top) {
-      rr(c, x - 0.5, y - ts * 0.06, ts + 1, ts * 0.28, ts * 0.1);
-      c.fillStyle = shade(col, 0.5);
+    // a printed motif per tile: a quarter circle or a bar, so the ground reads as cut paper, not noise
+    c.fillStyle = shade(col, -0.22);
+    const m = hash(seed);
+    if (m < 0.18) {
+      c.beginPath();
+      c.moveTo(x + ts, y + ts);
+      c.arc(x + ts, y + ts, ts * 0.45, Math.PI, Math.PI * 1.5);
+      c.closePath();
       c.fill();
-      c.fillStyle = 'rgba(255,255,255,.45)';
-      c.fillRect(x + 2, y - ts * 0.02, ts - 4, ts * 0.05);
+    } else if (m < 0.3) c.fillRect(x + ts * 0.2, y + ts * 0.55, ts * 0.6, ts * 0.14);
+    c.fillStyle = K;
+    if (le) c.fillRect(x - 1.5, y - 1.5, 3, ts + 3);
+    if (re) c.fillRect(x + ts - 1.5, y - 1.5, 3, ts + 3);
+    if (top) {
+      c.fillStyle = cap;
+      c.fillRect(x - 0.5, y, ts + 1, ts * 0.26);
+      c.fillStyle = K;
+      c.fillRect(x - 0.5, y - 1.5, ts + 1, 3);
+      c.fillRect(x - 0.5, y + ts * 0.26 - 1, ts + 1, 2);
     }
   }
 
   private drawKey(c: C2D, x: number, y: number, ts: number, t: number): void {
-    glow(c, x, y, ts * 1.1, '#FFD23F', 0.55 + Math.sin(t * 5) * 0.15);
     c.save();
     c.translate(x, y);
     c.rotate(Math.sin(t * 2) * 0.2);
-    c.strokeStyle = '#FFD23F';
-    c.fillStyle = '#FFD23F';
-    c.lineWidth = ts * 0.09;
-    c.beginPath();
-    c.arc(-ts * 0.15, 0, ts * 0.16, 0, TAU);
-    c.stroke();
-    c.fillRect(0, -ts * 0.04, ts * 0.38, ts * 0.08);
-    c.fillRect(ts * 0.25, 0, ts * 0.06, ts * 0.12);
-    c.fillRect(ts * 0.34, 0, ts * 0.05, ts * 0.09);
+    c.scale(1 + Math.sin(t * 5) * 0.04, 1 + Math.sin(t * 5) * 0.04);
+    c.lineCap = 'butt';
+    for (const [col, lw] of [[K, ts * 0.2], [SHAPES.sun, ts * 0.09]] as const) {
+      c.strokeStyle = col;
+      c.lineWidth = lw;
+      c.beginPath();
+      c.arc(-ts * 0.15, 0, ts * 0.16, 0, TAU);
+      c.moveTo(0, 0);
+      c.lineTo(ts * 0.4, 0);
+      c.moveTo(ts * 0.28, 0);
+      c.lineTo(ts * 0.28, ts * 0.13);
+      c.moveTo(ts * 0.37, 0);
+      c.lineTo(ts * 0.37, ts * 0.1);
+      c.stroke();
+    }
     c.restore();
   }
 }

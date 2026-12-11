@@ -232,3 +232,46 @@ export function chap(c: C2D, x: number, y: number, r: number, col: string, t = 0
   }
   c.restore();
 }
+
+/** The flat accents a menu may use (Shapes first, then the player inks). */
+const FLATS = [SHAPES.cobalt, SHAPES.tomato, SHAPES.sun, SHAPES.mint, SHAPES.pink, '#FF8A00', '#7A3CFF', '#00A6A0'];
+function rgbOf(col: string): [number, number, number] {
+  const m = /^#?([0-9a-f]{6})$/i.exec(col.trim());
+  if (!m) return [128, 128, 128];
+  const n = parseInt(m[1], 16);
+  return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
+}
+function hueOf(col: string): number {
+  const [r, g, b] = rgbOf(col).map((v) => v / 255);
+  const mx = Math.max(r, g, b), mn = Math.min(r, g, b), d = mx - mn;
+  if (!d) return 0;
+  const h = mx === r ? ((g - b) / d) % 6 : mx === g ? (b - r) / d + 2 : (r - g) / d + 4;
+  return (h * 60 + 360) % 360;
+}
+/** Any colour (a game's accent, a player's colour) as the nearest flat theme accent, by hue. */
+export function flat(col: string): string {
+  const mapped = ink(col);
+  if (FLATS.includes(mapped.toUpperCase()) || FLATS.includes(mapped)) return mapped;
+  const h = hueOf(mapped);
+  let best = FLATS[0], bd = 999;
+  for (const f of FLATS) {
+    const d = Math.min(Math.abs(hueOf(f) - h), 360 - Math.abs(hueOf(f) - h));
+    if (d < bd) (bd = d), (best = f);
+  }
+  return best;
+}
+/** True when black text would be hard to read on this colour (use white or paper instead). */
+export function isDark(col: string): boolean {
+  const [r, g, b] = rgbOf(col).map((v) => {
+    const s = v / 255;
+    return s <= 0.03928 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4);
+  });
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b < 0.2;
+}
+/** Any colour as the Print ink of its family (blue, teal or pink), readable on cream. */
+export function printInk(col: string): string {
+  const h = hueOf(flat(col));
+  if (h >= 70 && h < 185) return PRINT.teal;
+  if (h >= 185 && h < 275) return PRINT.blue;
+  return PRINT.pink;
+}

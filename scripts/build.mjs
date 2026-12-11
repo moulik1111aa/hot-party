@@ -35,13 +35,13 @@ writeFileSync(
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
-<meta name="theme-color" content="#120726">
+<meta name="theme-color" content="#F3EEE4">
 <meta name="apple-mobile-web-app-capable" content="yes">
-<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
-<meta name="color-scheme" content="dark">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="color-scheme" content="light">
 <title>Hot</title>
-<link rel="preload" href="fonts/fredoka-600.woff2" as="font" type="font/woff2" crossorigin>
-<link rel="preload" href="fonts/fredoka-700.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="fonts/texgyreheroscn-bold.woff" as="font" type="font/woff" crossorigin>
+<link rel="preload" href="fonts/inter-display-semibold.woff" as="font" type="font/woff" crossorigin>
 <link rel="stylesheet" href="app.css">
 </head>
 <body>

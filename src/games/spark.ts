@@ -2,7 +2,8 @@
 // grab it and flick it through the moving gate onto the next phone before its fuse runs out. It runs
 // to the end of the row and back. Every pass scores for the whole table; three fizzles and it's over.
 
-import { TAU, bg, clamp, glow, hash, mix, rgba, rr, text, vignette, type C2D } from '../render/draw.ts';
+import { TAU, clamp, hash, mix, type C2D } from '../render/draw.ts';
+import { HEAD, SHAPES, block, circlePath, cut, disc, ink, paper, rectPath, say } from '../render/theme.ts';
 import { rankByScore, rng, type GameDef, type HostApi, type HostGame, type View, type ViewCtx } from './api.ts';
 import { DELAY, Interp, banner, playerById, pointer, timeBar } from './kit.ts';
 
@@ -308,11 +309,11 @@ class SparkView implements View {
       if (mine(e.to)) {
         ctx.sound.pop();
         ctx.sound.buzz(30);
-        ctx.fx.burst(e.to > e.from ? 4 : this.w - 4, (this.s?.y ?? 0.5) * this.h, '#FFD23F', 24, 260);
+        ctx.fx.burst(e.to > e.from ? 4 : this.w - 4, (this.s?.y ?? 0.5) * this.h, SHAPES.sun, 24, 260);
       }
       if (mine(e.from)) {
         ctx.sound.coin();
-        this.pops.push({ x: e.to > e.from ? this.w - 40 : 40, y: e.y * this.h, txt: `+${e.pts}`, col: '#FFD23F', at: this.t });
+        this.pops.push({ x: e.to > e.from ? this.w - 40 : 40, y: e.y * this.h, txt: `+${e.pts}`, col: SHAPES.sun, at: this.t });
       }
       if (e.chain > 0 && e.chain % 10 === 0) {
         this.bannerText = `Chain of ${e.chain}! Passes worth more`;
@@ -325,21 +326,21 @@ class SparkView implements View {
     } else if (e.e === 'fizzle') {
       ctx.sound.lose();
       if (mine(e.p)) {
-        ctx.fx.burst(e.x * this.w, e.y * this.h, '#FF6B6B', 40, 300);
+        ctx.fx.burst(e.x * this.w, e.y * this.h, SHAPES.tomato, 40, 300);
         ctx.fx.shake(12);
         ctx.fx.flash('#FF4D6D', 0.3);
         ctx.sound.buzz(150);
-        if (e.lost) this.pops.push({ x: e.x * this.w, y: e.y * this.h - 30, txt: `-${e.lost}`, col: '#FF4D6D', at: this.t });
+        if (e.lost) this.pops.push({ x: e.x * this.w, y: e.y * this.h - 30, txt: `-${e.lost}`, col: SHAPES.tomato, at: this.t });
       }
       const broke = e.chain >= 3 ? ` Chain of ${e.chain} broken` : '';
       this.bannerText = mine(e.p) ? (e.why === 'fuse' ? 'Fuse ran out!' : 'Hit the gate!') + broke : `${name(e.p)} fizzled!${broke}`;
       this.bannerAt = this.t;
     } else if (e.e === 'star') {
       if (mine(e.p)) {
-        ctx.fx.burst(e.x * this.w, e.y * this.h, '#4CC9F0', 36, 320);
+        ctx.fx.burst(e.x * this.w, e.y * this.h, SHAPES.cobalt, 36, 320);
         ctx.sound.win();
         ctx.sound.buzz(60);
-        this.pops.push({ x: e.x * this.w, y: e.y * this.h - 30, txt: `+${e.pts}`, col: '#4CC9F0', at: this.t });
+        this.pops.push({ x: e.x * this.w, y: e.y * this.h - 30, txt: `+${e.pts}`, col: SHAPES.cobalt, at: this.t });
       } else ctx.sound.coin();
       this.bannerText = mine(e.p) ? 'Star! Bonus points' : `${name(e.p)} grabbed the star`;
       this.bannerAt = this.t;
@@ -357,7 +358,7 @@ class SparkView implements View {
       ctx.sound.win();
     } else if (e.e === 'gate' && mine(e.p)) {
       ctx.sound.tick();
-      ctx.fx.ringAt(gateX(this.s?.dir ?? 1) * this.w, (this.s?.y ?? 0.5) * this.h, '#3DDC97', 60);
+      ctx.fx.ringAt(gateX(this.s?.dir ?? 1) * this.w, (this.s?.y ?? 0.5) * this.h, SHAPES.mint, 60);
     } else if (e.e === 'wall' && mine(e.p)) ctx.sound.bounce();
     else if (e.e === 'time') {
       this.bannerText = 'Time!';
@@ -366,236 +367,288 @@ class SparkView implements View {
     }
   }
 
-  frame(c: C2D, w: number, h: number, t: number, dt: number): void {
-    this.t = t;
-    this.w = w;
-    this.h = h;
-    const { ctx } = this, s = this.s, n = ctx.players.length, seat = ctx.seat, now = ctx.clock();
-    bg(c, w, h, '#3b1d6e', '#1f0f45', '#0a0518');
-    // a circuit board whose traces continue from phone to phone, with pads, chips and pulses running along them
-    c.lineCap = 'round';
-    c.lineJoin = 'round';
+  private boardArt: HTMLCanvasElement | null = null;
+  private boardKey = '';
+  private traces: [number, number][][] = [];
+
+  /** The printed circuit board, drawn once per size: ink traces that run on from phone to phone, outlined pads and cut-paper chips. */
+  private board(w: number, h: number, seat: number): HTMLCanvasElement | null {
+    const key = `${w}x${h}:${seat}`;
+    if (this.boardKey === key) return this.boardArt;
     const traces: [number, number][][] = [];
     for (let i = 0; i < 11; i++) {
       const y = (hash(i * 7) * 0.9 + 0.05) * h, dy = (hash(i + seat * 13) - 0.5) * 90, bx = w * (0.25 + hash(i * 3 + seat) * 0.45);
       traces.push([[0, y], [bx, y], [bx + Math.abs(dy) * 0.8, y + dy], [w, y + dy]]);
     }
-    for (const [wid, col] of [[7, 'rgba(155,93,229,.08)'], [2.5, 'rgba(170,110,240,.28)']] as const) {
-      c.strokeStyle = col;
-      c.lineWidth = wid;
-      c.beginPath();
-      for (const tr of traces) tr.forEach(([x, y], k) => (k ? c.lineTo(x, y) : c.moveTo(x, y)));
-      c.stroke();
-    }
+    this.traces = traces;
+    this.boardKey = key;
+    if (typeof document === 'undefined') return (this.boardArt = null);
+    const d = 1.5, cv = document.createElement('canvas');
+    cv.width = Math.round(w * d);
+    cv.height = Math.round(h * d);
+    const c = cv.getContext('2d') as unknown as C2D | null;
+    if (!c) return (this.boardArt = null);
+    c.scale(d, d);
+    paper(c, w, h, SHAPES.paper);
+    say(c, String(seat + 1), w / 2, h / 2, 240, '#E7DFD0');
+    c.lineCap = 'round';
+    c.lineJoin = 'round';
+    c.strokeStyle = '#CFC6B5';
+    c.lineWidth = 4;
+    c.beginPath();
+    for (const tr of traces) tr.forEach(([x, y], k) => (k ? c.lineTo(x, y) : c.moveTo(x, y)));
+    c.stroke();
     for (const tr of traces)
       for (const [x, y] of tr.slice(1, 3)) {
-        c.fillStyle = 'rgba(190,140,255,.35)';
-        c.beginPath();
-        c.arc(x, y, 4.5, 0, TAU);
+        circlePath(c, x, y, 5);
+        c.fillStyle = SHAPES.paper;
         c.fill();
-        c.fillStyle = '#1a0b38';
-        c.beginPath();
-        c.arc(x, y, 1.8, 0, TAU);
-        c.fill();
+        c.lineWidth = 2.5;
+        c.strokeStyle = '#A9A090';
+        c.stroke();
       }
+    const CH = [SHAPES.cobalt, SHAPES.mint, SHAPES.pink];
     for (let i = 0; i < 3; i++) {
       const cw = 54 + hash(i + seat * 5) * 30, ch = 34 + hash(i * 9 + seat) * 16;
       const cx = w * (0.15 + 0.7 * hash(i * 31 + seat * 7)) - cw / 2, cy = h * (0.18 + 0.27 * i + 0.08 * hash(i + seat)) - ch / 2;
-      c.strokeStyle = 'rgba(190,140,255,.25)';
-      c.lineWidth = 2;
+      c.strokeStyle = SHAPES.ink;
+      c.lineWidth = 3;
+      c.lineCap = 'butt';
       c.beginPath();
-      for (let k = 6; k < cw - 4; k += 9) (c.moveTo(cx + k, cy - 5), c.lineTo(cx + k, cy), c.moveTo(cx + k, cy + ch), c.lineTo(cx + k, cy + ch + 5));
+      for (let k = 7; k < cw - 4; k += 10) (c.moveTo(cx + k, cy - 7), c.lineTo(cx + k, cy), c.moveTo(cx + k, cy + ch), c.lineTo(cx + k, cy + ch + 7));
       c.stroke();
-      rr(c, cx, cy, cw, ch, 6);
-      c.fillStyle = 'rgba(14,6,32,.75)';
+      block(c, cx, cy, cw, ch, CH[(i + seat) % CH.length], 3, 3, 4);
+      circlePath(c, cx + 9, cy + 9, 3.5);
+      c.fillStyle = SHAPES.ink;
       c.fill();
-      c.strokeStyle = 'rgba(155,93,229,.35)';
-      c.stroke();
-      c.fillStyle = 'rgba(190,140,255,.3)';
-      c.beginPath();
-      c.arc(cx + 8, cy + 8, 2.5, 0, TAU);
-      c.fill();
+      c.fillStyle = SHAPES.paper;
+      c.fillRect(cx + cw * 0.35, cy + ch / 2 - 2, cw * 0.5, 4);
     }
-    c.save();
-    c.globalCompositeOperation = 'lighter';
-    traces.forEach((tr, i) => {
+    return (this.boardArt = cv);
+  }
+
+  frame(c: C2D, w: number, h: number, t: number, dt: number): void {
+    this.t = t;
+    this.w = w;
+    this.h = h;
+    const { ctx } = this, s = this.s, n = ctx.players.length, seat = ctx.seat, now = ctx.clock(), K = SHAPES.ink;
+    const art = this.board(w, h, seat);
+    if (art) c.drawImage(art as unknown as CanvasImageSource, 0, 0, w, h);
+    else paper(c, w, h, SHAPES.paper, false);
+    // pulses running along the traces: small outlined sunflower discs
+    this.traces.forEach((tr, i) => {
       const len = tr.slice(1).reduce((a, p, k) => a + Math.hypot(p[0] - tr[k][0], p[1] - tr[k][1]), 0);
       let d = ((t * (60 + hash(i) * 60) + hash(i + 5) * len) % len), k = 0;
       while (k < tr.length - 2 && d > Math.hypot(tr[k + 1][0] - tr[k][0], tr[k + 1][1] - tr[k][1])) (d -= Math.hypot(tr[k + 1][0] - tr[k][0], tr[k + 1][1] - tr[k][1])), k++;
       const sl = Math.hypot(tr[k + 1][0] - tr[k][0], tr[k + 1][1] - tr[k][1]) || 1, f = Math.min(1, d / sl);
-      glow(c, mix(tr[k][0], tr[k + 1][0], f), mix(tr[k][1], tr[k + 1][1], f), 9, '#4CC9F0', 0.55);
+      circlePath(c, mix(tr[k][0], tr[k + 1][0], f), mix(tr[k][1], tr[k + 1][1], f), 4.5);
+      c.fillStyle = SHAPES.sun;
+      c.fill();
+      c.lineWidth = 2;
+      c.strokeStyle = K;
+      c.stroke();
     });
-    c.restore();
-    text(c, String(seat + 1), w / 2, h / 2, 220, 'rgba(255,255,255,.05)', { weight: 700 });
     if (!s) return;
-    // neighbours at the edges
+    // neighbours at the edges, on cut tags in their colours
     const left = seat > 0 ? playerById(ctx, ctx.players[seat - 1].id) : null, right = seat < n - 1 ? playerById(ctx, ctx.players[seat + 1].id) : null;
-    if (left) text(c, `‹ ${left.name}`, 10, h - 24, 13, rgba(left.color, 0.9), { align: 'left', weight: 600 });
-    else this.endWall(c, 0, h);
-    if (right) text(c, `${right.name} ›`, w - 10, h - 24, 13, rgba(right.color, 0.9), { align: 'right', weight: 600 });
-    else this.endWall(c, w - 6, h);
-    // my gate, on the side the spark leaves from
+    const tag = (label: string, col: string, side: -1 | 1) => {
+      c.font = `700 15px ${HEAD}`;
+      const tw = c.measureText(label.toUpperCase()).width + 18, x = side < 0 ? 10 : w - 10 - tw;
+      block(c, x, h - 40, tw, 28, ink(col), 3, 3, 3);
+      say(c, label, x + tw / 2, h - 26, 15, '#FFFFFF');
+    };
+    // my gate, on the side the spark leaves from: two cut bars in tomato with a gap between disc caps
     const dir = s.p === seat ? s.dir : seat === n - 1 ? -1 : seat === 0 ? 1 : s.dir;
     const gx = gateX(dir) * w, gy = gateY(seat, s.level, now) * h, gap = gapFor(s.level) * h;
-    for (const [y0, y1] of [[0, gy - gap], [gy + gap, h]]) {
-      const g = c.createLinearGradient(gx - 8, 0, gx + 8, 0);
-      g.addColorStop(0, 'rgba(241,91,181,0)');
-      g.addColorStop(0.5, '#F15BB5');
-      g.addColorStop(1, 'rgba(241,91,181,0)');
-      c.fillStyle = g;
-      c.fillRect(gx - 8, y0, 16, y1 - y0);
+    for (const [y0, y1] of [[-10, gy - gap], [gy + gap, h + 10]]) {
+      if (y1 - y0 < 2) continue;
+      rectPath(c, gx - 8, y0, 16, y1 - y0);
+      cut(c, SHAPES.tomato, { line: 4, shadow: 5 });
     }
-    glow(c, gx, gy - gap, 18, '#ffffff', 0.8);
-    glow(c, gx, gy + gap, 18, '#ffffff', 0.8);
-    // a hint arrow showing which way to send it
-    c.fillStyle = 'rgba(255,255,255,.08)';
+    disc(c, gx, gy - gap, 11, SHAPES.sun, 4, 3);
+    disc(c, gx, gy + gap, 11, SHAPES.sun, 4, 3);
+    if (left) tag(`‹ ${left.name}`, left.color, -1);
+    else this.endWall(c, 0, h);
+    if (right) tag(`${right.name} ›`, right.color, 1);
+    else this.endWall(c, w - 10, h);
+    // a hint arrow showing which way to send it, printed pale on the board
+    c.fillStyle = '#E2D9C8';
     const ax = w / 2 + dir * 40;
     c.beginPath();
     c.moveTo(ax + dir * 40, h * 0.5);
     c.lineTo(ax - dir * 10, h * 0.5 - 36);
     c.lineTo(ax - dir * 10, h * 0.5 + 36);
     c.fill();
-
-    // fever tints the board
+    // fever: pink bars march round the edge of the board
     if (s.fv) {
-      c.fillStyle = `rgba(241,91,181,${0.08 + 0.05 * Math.sin(t * 6)})`;
+      c.fillStyle = 'rgba(255,158,196,.18)';
       c.fillRect(0, 0, w, h);
+      const off = (t * 40) % 28;
+      c.fillStyle = SHAPES.pink;
+      for (let x = -28 + off; x < w; x += 28) (c.fillRect(x, 0, 14, 8), c.fillRect(w - x - 14, h - 8, 14, 8));
     }
-    // the bonus star, if it's on my phone
+    // the bonus star, if it's on my phone: a cut cobalt star that turns
     if (s.star.length && s.star[0] === seat) {
-      const sx = s.star[1] * w, sy = s.star[2] * h, R = 0.11 * w * 0.8, spin = t * 1.5;
+      const sx = s.star[1] * w, sy = s.star[2] * h, R = 0.11 * w * 0.8 * (1 + 0.05 * Math.sin(t * 6)), spin = t * 1.5;
       c.save();
-      c.globalAlpha = s.p === seat ? 1 : 0.45;
-      glow(c, sx, sy, R * 2.6, '#4CC9F0', 0.55 + 0.15 * Math.sin(t * 6));
+      c.globalAlpha = s.p === seat ? 1 : 0.5;
       c.save();
       c.translate(sx, sy);
       c.rotate(spin);
       c.beginPath();
       for (let k = 0; k < 10; k++) {
-        const rad = (k % 2 ? 0.42 : 1) * R, a = (k / 10) * TAU - Math.PI / 2;
+        const rad = (k % 2 ? 0.45 : 1) * R, a = (k / 10) * TAU - Math.PI / 2;
         c.lineTo(Math.cos(a) * rad, Math.sin(a) * rad);
       }
       c.closePath();
-      c.fillStyle = '#4CC9F0';
-      c.fill();
-      c.strokeStyle = '#fff';
-      c.lineWidth = 2;
-      c.stroke();
+      cut(c, SHAPES.cobalt, { line: 4, shadow: 5 });
       c.restore();
-      text(c, `+${STAR * (s.fv ? 2 : 1)}`, sx, sy + R + 16, 13, '#bdf0ff', { weight: 700, shadow: true });
+      say(c, `+${STAR * (s.fv ? 2 : 1)}`, sx, sy + R + 16, 16, K);
       c.restore();
     }
-    // the spark
+    // the spark: a sunflower disc with turning black spikes; its trail is a row of shrinking tomato dots
     const sp = this.sparkPos();
     if (sp) {
       this.trail.push({ x: sp.x, y: sp.y, a: 1 });
-      if (this.trail.length > 16) this.trail.shift();
+      if (this.trail.length > 14) this.trail.shift();
     } else this.trail = [];
-    c.save();
-    c.globalCompositeOperation = 'lighter';
-    this.trail.forEach((p, i) => glow(c, p.x, p.y, 8 + i * 1.6, '#FFB703', (i / this.trail.length) * 0.5));
-    c.restore();
-    if (sp) {
-      const flick = 1 + Math.sin(t * 40) * 0.08;
-      glow(c, sp.x, sp.y, 70 * flick, '#FFD23F', 0.9);
-      c.fillStyle = '#fff';
-      c.beginPath();
-      c.arc(sp.x, sp.y, 9 * flick, 0, TAU);
+    this.trail.forEach((p, i) => {
+      if (i % 2) return;
+      circlePath(c, p.x, p.y, 2 + (i / this.trail.length) * 7);
+      c.fillStyle = SHAPES.tomato;
       c.fill();
-      for (let i = 0; i < 6; i++) {
-        const a = t * 9 + i * 1.3 + hash(i) * 6, r = 14 + ((t * 60 + i * 13) % 20);
-        c.strokeStyle = 'rgba(255,230,140,.8)';
-        c.lineWidth = 1.5;
-        c.beginPath();
-        c.moveTo(sp.x + Math.cos(a) * 10, sp.y + Math.sin(a) * 10);
-        c.lineTo(sp.x + Math.cos(a) * r, sp.y + Math.sin(a) * r);
-        c.stroke();
+    });
+    if (sp) {
+      const flick = 1 + Math.sin(t * 30) * 0.06, spin = t * 4;
+      c.save();
+      c.translate(sp.x, sp.y);
+      c.rotate(spin);
+      c.beginPath();
+      for (let k = 0; k < 16; k++) {
+        const rad = (k % 2 ? 13 : 22) * flick, a = (k / 16) * TAU;
+        c.lineTo(Math.cos(a) * rad, Math.sin(a) * rad);
       }
+      c.closePath();
+      cut(c, K, { line: 0, shadow: 0 });
+      c.restore();
+      disc(c, sp.x, sp.y, 12 * flick, SHAPES.sun, 4, 0);
+      circlePath(c, sp.x, sp.y, 4.5);
+      c.fillStyle = K;
+      c.fill();
       if (s.mode === 'drift' || s.mode === 'held') {
-        c.strokeStyle = s.fuse < 0.35 ? '#FF4D6D' : '#fff';
-        c.lineWidth = 4;
-        c.beginPath();
-        c.arc(sp.x, sp.y, 30, -Math.PI / 2, -Math.PI / 2 + TAU * s.fuse);
+        const low = s.fuse < 0.35;
+        circlePath(c, sp.x, sp.y, 32);
+        c.strokeStyle = '#DDD4C3';
+        c.lineWidth = 7;
         c.stroke();
-        if (s.fuse < 0.35 && Math.sin(t * 30) > 0) ctx.sound.tick();
-        if (!this.holding) text(c, 'Grab and flick!', clamp(sp.x, 70, w - 70), sp.y + 52, 14, '#fff', { weight: 700, shadow: true });
+        c.strokeStyle = low ? SHAPES.tomato : K;
+        c.lineWidth = 7;
+        c.lineCap = 'butt';
+        c.beginPath();
+        c.arc(sp.x, sp.y, 32, -Math.PI / 2, -Math.PI / 2 + TAU * s.fuse);
+        c.stroke();
+        if (low && Math.sin(t * 30) > 0) ctx.sound.tick();
+        if (!this.holding) {
+          const lx = clamp(sp.x, 80, w - 80), ly = sp.y + 58;
+          block(c, lx - 70, ly - 14, 140, 28, SHAPES.paper, 3, 3, 3);
+          say(c, 'Grab and flick!', lx, ly, 16, K);
+        }
       }
     } else if (s.mode !== 'over' && s.mode !== 'dead') {
-      // the spark is elsewhere: show which way it is and how far
+      // the spark is elsewhere: the chain of phones as cut cards on a wire, the spark racing along it
       const d = s.p - seat;
-      // the chain of phones, with the spark racing along the wire between them
       const n = ctx.players.length, gap = Math.min(70, (w - 40) / n), pw = gap * 0.56, ph = pw * 1.7, cy = h * 0.5, x0 = w / 2 - (gap * (n - 1)) / 2;
       c.save();
-      c.strokeStyle = 'rgba(155,93,229,.5)';
-      c.lineWidth = 3;
+      c.strokeStyle = K;
+      c.lineWidth = 5;
       c.beginPath();
       c.moveTo(x0, cy);
       c.lineTo(x0 + gap * (n - 1), cy);
       c.stroke();
-      c.setLineDash([6, 10]);
+      c.setLineDash([8, 10]);
       c.lineDashOffset = -t * 60 * s.dir;
-      c.strokeStyle = 'rgba(255,210,63,.8)';
+      c.strokeStyle = SHAPES.sun;
+      c.lineWidth = 3;
       c.stroke();
       c.restore();
       for (let i = 0; i < n; i++) {
         const x = x0 + gap * i, here = i === s.p, mine = i === seat, pl = playerById(ctx, ctx.players[i].id);
-        if (here) glow(c, x, cy, ph * 1.1, '#FFD23F', 0.6 + Math.sin(t * 8) * 0.15);
-        rr(c, x - pw / 2, cy - ph / 2, pw, ph, pw * 0.22);
-        c.fillStyle = here ? '#3a2470' : '#1c1240';
-        c.fill();
-        c.strokeStyle = mine ? '#fff' : here ? '#FFD23F' : rgba(pl.color, 0.7);
-        c.lineWidth = mine ? 3 : 2;
-        c.stroke();
-        rr(c, x - pw / 2 + 4, cy - ph / 2 + 6, pw - 8, ph - 14, pw * 0.12);
-        c.fillStyle = here ? 'rgba(255,210,63,.18)' : rgba(pl.color, 0.12);
-        c.fill();
+        const lift = here ? 4 + Math.sin(t * 8) * 2 : 0;
+        block(c, x - pw / 2, cy - ph / 2 - lift, pw, ph, here ? SHAPES.sun : mine ? SHAPES.paper : ink(pl.color), pw * 0.18, mine ? 4 : 3, 3 + lift);
         if (here) {
-          const bx = x + Math.sin(t * 7) * pw * 0.12, by = cy + Math.cos(t * 5) * ph * 0.12;
-          glow(c, bx, by, 16, '#fff', 0.9);
-          c.fillStyle = '#fff';
-          c.beginPath();
-          c.arc(bx, by, 5, 0, TAU);
-          c.fill();
+          const bx = x + Math.sin(t * 7) * pw * 0.12, by = cy - lift + Math.cos(t * 5) * ph * 0.12;
+          disc(c, bx, by, 6, SHAPES.tomato, 2.5, 0);
         }
-        text(c, mine ? 'You' : pl.name.slice(0, 6), x, cy + ph / 2 + 14, 11, mine ? '#fff' : 'rgba(255,255,255,.6)', { weight: mine ? 700 : 500, max: gap - 2 });
+        say(c, mine ? 'You' : pl.name.slice(0, 6), x, cy + ph / 2 + 15, 13, K);
       }
-      text(c, d === 0 ? '' : `${Math.abs(d) === 1 ? 'Next door' : `${Math.abs(d)} phones away`} ${d > 0 ? '›' : '‹'}`, w / 2, 120, 15, 'rgba(255,255,255,.6)', { weight: 600 });
+      if (d !== 0) say(c, `${Math.abs(d) === 1 ? 'Next door' : `${Math.abs(d)} phones away`} ${d > 0 ? '›' : '‹'}`, w / 2, 120, 17, K);
       const coming = (d === -1 && s.dir > 0) || (d === 1 && s.dir < 0);
       if (coming) {
-        const ex = d < 0 ? 0 : w;
-        glow(c, ex, s.y * h, 60 + Math.sin(t * 10) * 8, '#FFD23F', 0.5);
-        text(c, 'Get ready!', w / 2, 150, 20, '#FFD23F', { weight: 700, shadow: true });
+        const ex = d < 0 ? 0 : w, R = 46 + Math.sin(t * 10) * 6;
+        c.beginPath();
+        c.arc(ex, s.y * h, R, d < 0 ? -Math.PI / 2 : Math.PI / 2, d < 0 ? Math.PI / 2 : Math.PI * 1.5);
+        c.closePath();
+        cut(c, SHAPES.sun, { line: 4, shadow: 0 });
+        block(c, w / 2 - 80, 136, 160, 34, SHAPES.tomato, 3, 4, 5);
+        say(c, 'Get ready!', w / 2, 153, 22, '#FFFFFF');
       }
     }
     const fe = clamp(1 - (t - this.flashEdge) / 0.4, 0, 1);
-    if (fe > 0) glow(c, s.dir > 0 ? 0 : w, s.y * h, 160 * fe, '#FFD23F', fe);
-    // HUD
-    timeBar(c, w, (s.ends - now) / ROUND_MS, '#FFD23F');
+    if (fe > 0) {
+      const ex = s.dir > 0 ? 0 : w;
+      c.beginPath();
+      c.arc(ex, s.y * h, 30 + 110 * (1 - fe), 0, TAU);
+      c.lineWidth = 10 * fe;
+      c.strokeStyle = SHAPES.sun;
+      c.stroke();
+    }
+    // HUD on a paper band with a black rule under it
+    c.fillStyle = SHAPES.paper;
+    c.fillRect(0, 0, w, 98);
+    c.fillStyle = K;
+    c.fillRect(0, 98, w, 4);
+    timeBar(c, w, (s.ends - now) / ROUND_MS, SHAPES.sun);
     const mySc = s.sc[seat] ?? 0, place = 1 + s.sc.filter((v) => v > mySc).length;
-    text(c, `${mySc}`, w / 2, 52, 40, '#fff', { weight: 700, shadow: true });
-    text(c, `your points · ${place === 1 ? 'leading' : `#${place}`}${seat === 0 || seat === n - 1 ? ' · end phone: passes x2' : ''}`, w / 2, 80, 12, 'rgba(255,255,255,.6)');
-    const chainCol = s.chain >= 10 ? '#F15BB5' : s.chain >= 5 ? '#FFD23F' : '#fff';
-    text(c, `chain ${s.chain}`, 14, 30, 14, chainCol, { align: 'left', weight: 700 });
-    text(c, s.fv ? 'FEVER x2' : `Level ${s.level + 1}`, w - 14, 30, 12, s.fv ? '#F15BB5' : 'rgba(255,255,255,.6)', { align: 'right', weight: s.fv ? 700 : 400 });
-    // floating +points
+    say(c, `${mySc}`, w / 2, 54, 46, K, { shadow: SHAPES.sun, dx: 3 });
+    const sub = `your points · ${place === 1 ? 'leading' : `#${place}`}${seat === 0 || seat === n - 1 ? ' · end phone: passes x2' : ''}`;
+    c.font = `700 14px ${HEAD}`;
+    say(c, sub, w / 2, 84, 14 * Math.min(1, (w - 24) / Math.max(1, c.measureText(sub.toUpperCase()).width)), K);
+    const chainCol = s.chain >= 10 ? SHAPES.pink : s.chain >= 5 ? SHAPES.sun : SHAPES.paper;
+    c.font = `700 16px ${HEAD}`;
+    const cwid = c.measureText(`CHAIN ${s.chain}`).width + 16;
+    block(c, 10, 16, cwid, 26, chainCol, 3, 3, 3);
+    say(c, `chain ${s.chain}`, 10 + cwid / 2, 29.5, 16, K);
+    if (s.fv) {
+      c.font = `700 16px ${HEAD}`;
+      const fw = c.measureText('FEVER X2').width + 16;
+      block(c, w - 10 - fw, 16, fw, 26, SHAPES.pink, 3, 3, 3);
+      say(c, 'FEVER x2', w - 10 - fw / 2, 29.5, 16, K);
+    } else say(c, `Level ${s.level + 1}`, w - 14, 29.5, 15, K, { align: 'right' });
+    // floating +points: arrive big and settle, then rise
     this.pops = this.pops.filter((p) => t - p.at < 1.1);
     for (const p of this.pops) {
-      const k = (t - p.at) / 1.1;
-      text(c, p.txt, clamp(p.x, 30, w - 30), p.y - k * 50, 26, rgba(p.col, 1 - k), { weight: 700, shadow: true });
+      const k = (t - p.at) / 1.1, land = k < 0.12 ? 1.5 - (k / 0.12) * 0.5 : 1;
+      c.save();
+      c.globalAlpha = k > 0.7 ? 1 - (k - 0.7) / 0.3 : 1;
+      c.translate(clamp(p.x, 30, w - 30), p.y - k * 50);
+      c.scale(land, land);
+      say(c, p.txt, 0, 0, 30, p.col, { shadow: K, dx: 2 });
+      c.restore();
     }
-    if (s.mode === 'over') text(c, 'Time!', w / 2, h * 0.42, 34, '#fff', { weight: 700, shadow: true });
-    vignette(c, w, h, 0.35);
-    banner(c, w, h * 0.62, this.bannerText, (t - this.bannerAt) / 1.6, '#fff', 30);
+    if (s.mode === 'over') {
+      block(c, w / 2 - 70, h * 0.42 - 28, 140, 56, SHAPES.sun, 4, 4, 6);
+      say(c, 'Time!', w / 2, h * 0.42, 38, K);
+    }
+    banner(c, w, h * 0.62, this.bannerText, (t - this.bannerAt) / 1.6, K, 30);
     void dt;
   }
 
+  /** The end of the row: a thick black wall with sunflower studs. */
   private endWall(c: C2D, x: number, h: number): void {
-    const g = c.createLinearGradient(0, 0, 0, h);
-    g.addColorStop(0, 'rgba(255,255,255,.05)');
-    g.addColorStop(0.5, 'rgba(255,255,255,.3)');
-    g.addColorStop(1, 'rgba(255,255,255,.05)');
-    c.fillStyle = g;
-    c.fillRect(x, 0, 6, h);
+    c.fillStyle = SHAPES.ink;
+    c.fillRect(x, 0, 10, h);
+    c.fillStyle = SHAPES.sun;
+    for (let y = 12; y < h; y += 40) c.fillRect(x + 2, y, 6, 16);
   }
 }
 

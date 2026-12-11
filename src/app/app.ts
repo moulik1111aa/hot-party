@@ -1,4 +1,4 @@
-const CROWN = '<svg viewBox="0 0 24 16" width="22" height="15"><path d="M2 14 L1 3 L7 8 L12 1 L17 8 L23 3 L22 14 Z" fill="#FFD23F" stroke="#8a5a00" stroke-width="1.2" stroke-linejoin="round"/></svg>';
+const CROWN = '<svg viewBox="0 0 27 19" width="25" height="18"><path d="M4.5 17 L3.5 6 L9.5 11 L14.5 4 L19.5 11 L25.5 6 L24.5 17 Z" fill="#FF4FA3" style="mix-blend-mode:multiply"/><path d="M2 14 L1 3 L7 8 L12 1 L17 8 L23 3 L22 14 Z" fill="#FFD400" stroke="#1C1A33" stroke-width="1.6" stroke-linejoin="round"/></svg>';
 // The app around the games: name, create or join a room, the lobby, each game's intro, the game itself,
 // results and the podium. The same page runs on the host's Android app and in every guest's browser.
 // Nothing is saved: the name and a reconnect code live in this tab's session only.
@@ -10,7 +10,7 @@ import { RoomClient } from '../net/client.ts';
 import { Room } from '../net/room.ts';
 import { HubClientTransport, HubHostTransport, LocalHub, type ClientTransport } from '../net/transport.ts';
 import { Fx } from '../render/fx.ts';
-import { blob } from '../render/draw.ts';
+import { SHAPES, chap, cut, flat, ink, isDark, printInk } from '../render/theme.ts';
 import { Sound } from '../ui/sound.ts';
 import { Backdrop, wipe } from '../ui/bg.ts';
 import { qrSvg, wifiCode } from '../ui/qr.ts';
@@ -93,6 +93,9 @@ export class App {
     this.ui.append(el);
     this.current = el;
     this.screenKind = kind;
+    // one theme per screen: Print for the game intro and results, Shapes for everything else
+    this.back.look = kind === 'intro' || kind === 'results' ? 'print' : 'shapes';
+    if (this.back.look === 'print') el.classList.add('print');
     if (kind !== 'lobby') this.lobbyView = null;
     if (kind !== 'intro' && this.introTimer) {
       clearInterval(this.introTimer);
@@ -109,7 +112,7 @@ export class App {
       if (!cv.isConnected && t > 1000) return;
       c.setTransform(d, 0, 0, d, 0, 0);
       c.clearRect(0, 0, 120, 120);
-      blob(c, 60, 62, 40, '#FF4D6D', t / 1000, { mouth: 'smile' });
+      chap(c, 56, 58, 40, SHAPES.tomato, t / 1000, { line: 5, shadow: 7, look: Math.sin(t / 900) * 0.8, squash: Math.sin(t / 260) * 0.03 });
       requestAnimationFrame(draw);
     };
     requestAnimationFrame(draw);
@@ -584,7 +587,7 @@ export class App {
       GAME_LIST.forEach((g, i) => {
         const card = h(
           'button',
-          { class: 'gc', '--a': g.accent, onclick: () => this.pick(g) },
+          { class: `gc${isDark(flat(g.accent)) ? ' dk' : ''}`, '--a': g.accent, '--af': flat(g.accent), onclick: () => this.pick(g) },
           this.gameIcon(g, i),
           h('span', { class: 'p' }, `${g.min}–${g.max} players`),
           h('div', { class: 'n' }, g.name),
@@ -604,7 +607,7 @@ export class App {
         ...s.players.map((p, i) =>
           h(
             'div',
-            { class: `pl${p.id === me?.id ? ' me' : ''}${p.online ? '' : ' off'}`, '--c': COLORS[p.color] },
+            { class: `pl${p.id === me?.id ? ' me' : ''}${p.online ? '' : ' off'}${isDark(ink(COLORS[p.color])) ? ' dk' : ''}`, '--c': COLORS[p.color], '--ci': ink(COLORS[p.color]) },
             avatar(COLORS[p.color], 30, i),
             p.name,
             p.host ? h('span', { class: 'crown' }, 'HOST') : null,
@@ -620,6 +623,7 @@ export class App {
           h('button', {
             class: `sw${me?.color === i ? ' on' : ''}${used.has(i) ? ' taken' : ''}`,
             '--c': c,
+            '--ci': ink(c),
             'aria-label': `Colour ${i + 1}`,
             onclick: () => {
               this.sound.tap();
@@ -643,10 +647,10 @@ export class App {
           g
             ? h(
                 'div',
-                { class: 'panel', '--a': g.accent },
-                h('h3', {}, 'Up next'),
-                h('h2', { style: { color: g.accent, marginTop: '4px' } }, g.name),
-                h('p', { class: 'sub', style: { marginTop: '6px' } }, g.blurb),
+                { class: 'panel', '--a': g.accent, style: { background: flat(g.accent), color: isDark(flat(g.accent)) ? '#FFFFFF' : SHAPES.ink } },
+                h('h3', { style: { color: 'inherit', opacity: '0.8' } }, 'Up next'),
+                h('h2', { style: { marginTop: '4px' } }, g.name),
+                h('p', { class: 'sub', style: { marginTop: '6px', color: 'inherit' } }, g.blurb),
               )
             : h('div', { class: 'panel row' }, h('div', { class: 'spin', style: { width: '28px', height: '28px', margin: '0', borderWidth: '4px' } }), h('p', { class: 'sub grow' }, `${hostName} is picking a game…`)),
         );
@@ -779,12 +783,65 @@ export class App {
     return box;
   }
 
+  /** A game card's emblem: a simple cut-paper Bauhaus figure (one per game), on the card's accent block. */
   private gameIcon(g: GameDef, i: number): HTMLCanvasElement {
     const cv = h('canvas'), d = Math.min(2, devicePixelRatio || 1);
     cv.width = cv.height = 64 * d;
     const c = cv.getContext('2d')!;
     c.scale(d, d);
-    blob(c, 34, 30, 22, g.accent, i * 1.3 + 0.4, { shadow: false, seed: i, mouth: (['smile', 'o', 'smile', 'flat'] as const)[i % 4], lx: -0.5, ly: 0.4, squash: 0 });
+    const base = flat(g.accent), pal = [SHAPES.paper, SHAPES.sun, SHAPES.cobalt, SHAPES.tomato, SHAPES.mint, SHAPES.pink].filter((x) => x !== base);
+    const A = pal[i % pal.length], B = pal[(i + 2) % pal.length], o = { line: 3, shadow: 3 };
+    const k = i % 6;
+    c.lineJoin = 'round';
+    if (k === 0) {
+      c.beginPath();
+      c.arc(32, 30, 17, 0, Math.PI * 2);
+      cut(c, A, o);
+      c.beginPath();
+      c.arc(32, 30, 17, -Math.PI / 2, Math.PI / 2);
+      c.closePath();
+      cut(c, B, { line: 3, shadow: 0 });
+    } else if (k === 1) {
+      c.beginPath();
+      c.moveTo(32, 10);
+      c.lineTo(52, 46);
+      c.lineTo(12, 46);
+      c.closePath();
+      cut(c, A, o);
+      c.beginPath();
+      c.arc(32, 36, 7, 0, Math.PI * 2);
+      cut(c, B, { line: 3, shadow: 0 });
+    } else if (k === 2) {
+      for (let j = 0; j < 3; j++) {
+        c.beginPath();
+        c.rect(14 + j * 13, 46 - (12 + j * 10), 10, 12 + j * 10);
+        cut(c, j === 1 ? B : A, o);
+      }
+    } else if (k === 3) {
+      c.beginPath();
+      c.arc(32, 40, 20, Math.PI, 0);
+      c.closePath();
+      cut(c, A, o);
+      c.beginPath();
+      c.arc(32, 18, 7, 0, Math.PI * 2);
+      cut(c, B, o);
+    } else if (k === 4) {
+      c.beginPath();
+      c.moveTo(14, 46);
+      c.arc(14, 46, 32, -Math.PI / 2, 0);
+      c.closePath();
+      cut(c, A, o);
+      c.beginPath();
+      c.rect(34, 12, 14, 14);
+      cut(c, B, o);
+    } else {
+      c.beginPath();
+      c.rect(12, 14, 36, 14);
+      cut(c, A, o);
+      c.beginPath();
+      c.rect(20, 30, 36, 14);
+      cut(c, B, o);
+    }
     return cv;
   }
 
@@ -878,15 +935,15 @@ export class App {
           'div',
           {},
           h('p', { class: 'sub', style: { marginTop: '18px' } }, 'Put the phones side by side, edge to edge, left to right:'),
-          h('div', { class: 'order' }, ...players.map((p) => h('div', { class: `ph${p.id === me ? ' me' : ''}`, '--c': p.color }, p.name.slice(0, 6)))),
+          h('div', { class: 'order' }, ...players.map((p) => h('div', { class: `ph${p.id === me ? ' me' : ''}`, '--c': p.color, '--ci': ink(p.color) }, p.name.slice(0, 6)))),
         )
       : null;
     this.show(
       h(
         'div',
-        { class: 'center intro stagger', '--a': def.accent },
+        { class: 'center intro stagger', '--a': def.accent, '--ap': printInk(def.accent) },
         h('div', { class: 'kind' }, def.kind),
-        h('div', { class: 'gname' }, def.name),
+        h('div', { class: 'gname', 'data-t': def.name }, def.name),
         h('ol', { class: 'how' }, ...def.how.map((line, i) => h('li', {}, h('b', {}, String(i + 1)), line))),
         order,
         who,
@@ -1008,11 +1065,11 @@ export class App {
           p
             ? h(
                 'div',
-                { class: 'pod', '--c': COLORS[p.color] },
+                { class: 'pod', '--c': COLORS[p.color], '--ci': ink(COLORS[p.color]) },
                 avatar(COLORS[p.color], 72, i, places[i] === 1 ? 'o' : 'smile'),
                 h('div', { class: 'nm' }, p.name),
                 h('div', { class: 'sc' }, `${p.score} pts`),
-                h('div', { class: 'blk', style: { height: `${heights[i]}px`, animationDelay: `${0.2 + (2 - places[i]) * -0.0 + places[i] * 0.18}s` } }, String(places[i])),
+                h('div', { class: `blk${isDark(ink(COLORS[p.color])) ? ' dk' : ''}`, style: { height: `${heights[i]}px`, animationDelay: `${0.2 + (2 - places[i]) * -0.0 + places[i] * 0.18}s` } }, String(places[i])),
               )
             : h('div', { class: 'pod' }),
         ),
@@ -1036,16 +1093,16 @@ export class App {
     this.show(
       h(
         'div',
-        { class: 'center stagger', '--a': g?.accent ?? '#4CC9F0' },
+        { class: 'center stagger', '--a': g?.accent ?? '#4CC9F0', '--af': flat(g?.accent ?? '#4CC9F0') },
         h('div', { class: 'radar' }, avatar(g?.accent ?? '#4CC9F0', 90, 3, 'o')),
-        g ? h('div', { class: 'kind-chip' }, g.kind) : null,
+        g ? h('div', { class: `kind-chip${isDark(flat(g.accent)) ? ' dk' : ''}` }, g.kind) : null,
         h('h2', { style: { marginTop: '10px' } }, g ? `${g.name} is on` : 'A game is on'),
         h('p', { class: 'sub', style: { marginTop: '8px', maxWidth: '300px' } }, "You're in the room. You'll play in the next game."),
         this.started && this.st
           ? h('div', { class: 'players', style: { justifyContent: 'center', marginTop: '18px', maxWidth: '340px' } },
               ...this.started.players.map((id, i) => {
                 const p = this.st!.players.find((x) => x.id === id);
-                return p ? h('div', { class: 'pl', '--c': COLORS[p.color] }, avatar(COLORS[p.color], 30, i), p.name) : null;
+                return p ? h('div', { class: 'pl', '--c': COLORS[p.color], '--ci': ink(COLORS[p.color]) }, avatar(COLORS[p.color], 30, i), p.name) : null;
               }))
           : null,
       ),

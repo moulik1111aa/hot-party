@@ -4,7 +4,8 @@
 // Scoring rewards both sides: catch your steerer (+3, +1 more for their order), or stay hidden (+2).
 // The last race counts double, so nobody is out of it.
 
-import { TAU, bg, blob, clamp, dizzy, glow, mix, rgba, rr, text, vignette, type C2D } from '../render/draw.ts';
+import { TAU, clamp, mix, rr, type C2D } from '../render/draw.ts';
+import { PRINT, ROUND, circlePath, halftone, ink, paper } from '../render/theme.ts';
 import { rng, type GameDef, type HostApi, type HostGame, type Rank, type View, type ViewCtx, tieLine } from './api.ts';
 import { DELAY, Interp, banner, lerpById, playerById, pointer, timeBar } from './kit.ts';
 
@@ -220,6 +221,7 @@ class PuppetView implements View {
   private bannerAt = -9;
   private lastPh: Phase | '' = '';
   private press = { jump: 0, run: 0 };
+  private guessAt = -9;
 
   private btns() {
     const y = this.h - 110;
@@ -291,6 +293,7 @@ class PuppetView implements View {
         this.interp.push(s, at);
       } else if (s.ph === 'guess') {
         this.running = false;
+        this.guessAt = this.t;
         this.ctx.sound.whoosh();
       }
     }
@@ -333,14 +336,13 @@ class PuppetView implements View {
     this.w = w;
     this.h = h;
     const { ctx } = this, s = this.s;
-    bg(c, w, h, '#2fbf71', '#127048', '#062b1d');
+    paper(c, w, h, PRINT.paper);
     if (!s) return;
     const now = ctx.clock();
     if (s.ph === 'race') this.race(c, w, h, t, dt, now);
     else if (s.ph === 'guess') this.guess(c, w, h, t, now);
     else this.revealScreen(c, w, h, t);
-    vignette(c, w, h, 0.35);
-    banner(c, w, h * 0.32, this.bannerText, (t - this.bannerAt) / 1.8, '#fff', 30);
+    banner(c, w, h * 0.32, this.bannerText, (t - this.bannerAt) / 1.8, PRINT.ink, 30);
   }
 
   private race(c: C2D, w: number, h: number, t: number, dt: number, now: number): void {
@@ -354,67 +356,98 @@ class PuppetView implements View {
     const top = 120, bottom = h - 210, n = rs.length, lh = Math.min(70, (bottom - top) / n);
     const y0 = top + (bottom - top - lh * n) / 2;
     // stands and sky strip
-    const sky = c.createLinearGradient(0, 0, 0, top);
-    sky.addColorStop(0, '#7ad0ff');
-    sky.addColorStop(1, '#bff0ff');
-    c.fillStyle = sky;
-    c.fillRect(0, 0, w, y0);
+    // the stands: a printed blue band with halftone, the crowd as overprinted riso dots bobbing
+    c.save();
+    c.globalCompositeOperation = 'multiply';
+    c.fillStyle = PRINT.blue;
+    c.fillRect(0, y0 - 44, w, 44);
+    const dots = halftone(c, PRINT.blue, 6, 0.3);
+    if (dots) {
+      c.fillStyle = dots;
+      c.fillRect(0, y0 - 74, w, 30);
+    }
     for (let i = 0; i < 40; i++) {
       const x = ((i * 23 - this.camX * scale * 0.3) % (w + 40) + w + 40) % (w + 40) - 20;
-      c.fillStyle = ['#FF4D6D', '#FFD23F', '#4CC9F0', '#9B5DE5', '#F15BB5'][i % 5];
+      c.fillStyle = [PRINT.pink, PRINT.yellow, PRINT.teal, PRINT.yellow, PRINT.pink][i % 5];
       c.beginPath();
-      c.arc(x, y0 - 14 - (i % 3) * 9 + Math.abs(Math.sin(t * 6 + i)) * -3, 5, 0, TAU);
+      c.arc(x, y0 - 14 - (i % 3) * 9 + Math.abs(Math.sin(t * 6 + i)) * -3, 6, 0, TAU);
       c.fill();
     }
+    c.restore();
+    c.fillStyle = PRINT.ink;
+    c.fillRect(0, y0 - 3, w, 3);
     rs.forEach((r, i) => {
       const y = y0 + i * lh, isPup = r.id === s.pup, isMe = r.id === ctx.me, pl = playerById(ctx, r.id);
-      c.fillStyle = i % 2 ? '#c8613f' : '#b8553a';
+      // the lane: a printed pink strip, every other one shaded with halftone; the steered lane overprinted yellow
+      c.save();
+      c.globalCompositeOperation = 'multiply';
+      c.fillStyle = PRINT.pink;
       c.fillRect(0, y, w, lh);
-      c.fillStyle = 'rgba(255,255,255,.55)';
-      c.fillRect(0, y, w, 2);
-      if (isPup || isMe) {
-        c.fillStyle = rgba(isPup ? '#ffffff' : pl.color, 0.14);
+      const lt = i % 2 ? halftone(c, PRINT.ink, 6, 0.14) : null;
+      if (lt) {
+        c.fillStyle = lt;
         c.fillRect(0, y, w, lh);
+      }
+      if (isPup) {
+        c.fillStyle = PRINT.yellow;
+        c.fillRect(0, y + 3, w, lh - 3);
+      }
+      c.restore();
+      c.fillStyle = PRINT.paper;
+      c.fillRect(0, y, w, 2);
+      if (isMe) {
+        c.fillStyle = toPrint(pl.color);
+        c.fillRect(0, y + 2, 6, lh - 2);
       }
       // distance marks
       for (let m = Math.floor((this.camX - 200) / 100) * 100; m < this.camX + 500; m += 100) {
-        c.fillStyle = 'rgba(255,255,255,.18)';
+        c.fillStyle = PRINT.paper;
         c.fillRect(sx(m), y + lh - 6, 2, 6);
       }
       // finish
       const fx = sx(LEN);
       if (fx < w + 20) for (let k = 0; k < Math.ceil(lh / 8); k++) for (let q = 0; q < 2; q++) {
-        c.fillStyle = (k + q) % 2 ? '#fff' : '#111';
+        c.fillStyle = (k + q) % 2 ? PRINT.paper : PRINT.ink;
         c.fillRect(fx + q * 8, y + k * 8, 8, Math.min(8, lh - k * 8));
       }
       // hurdles
       for (const hx of this.hs) {
         const x = sx(hx);
         if (x < -20 || x > w + 20) continue;
-        c.fillStyle = '#eee';
+        c.fillStyle = PRINT.ink;
         c.fillRect(x - 1, y + lh * 0.3, 3, lh * 0.62);
         c.fillRect(x + 9, y + lh * 0.3, 3, lh * 0.62);
         for (let q = 0; q < 3; q++) {
-          c.fillStyle = q % 2 ? '#fff' : '#FF4D6D';
+          c.fillStyle = q % 2 ? PRINT.paper : PRINT.ink;
           c.fillRect(x - 3 + q * 6, y + lh * 0.28, 6, 6);
         }
+        c.strokeStyle = PRINT.ink;
+        c.lineWidth = 1.5;
+        c.strokeRect(x - 3, y + lh * 0.28, 18, 6);
       }
       // runner
       const rx = sx(r.x), jump = r.air ? Math.sin(r.air * Math.PI) * lh * 0.75 : 0;
       const ry = y + lh * 0.68 - jump, rad = Math.min(17, lh * 0.32);
       if (rx > -30 && rx < w + 30) {
-        c.fillStyle = 'rgba(0,0,0,.25)';
+        c.fillStyle = PRINT.ink;
         c.beginPath();
         c.ellipse(rx, y + lh * 0.86, rad * (1 - jump / lh * 0.6), 4, 0, 0, TAU);
         c.fill();
-        if (r.run && !r.trip) for (let k = 1; k < 4; k++) {
-          c.fillStyle = rgba('#fff', 0.25 / k);
+        if (r.run && !r.trip) {
+          // sprint: printed speed strokes behind
+          c.strokeStyle = PRINT.ink;
+          c.lineWidth = 2.5;
+          c.lineCap = 'round';
           c.beginPath();
-          c.arc(rx - k * 9, ry + 3, rad * 0.6, 0, TAU);
-          c.fill();
+          for (let k = 0; k < 3; k++) {
+            const ly = ry - rad * 0.4 + k * rad * 0.45, ox = ((t * 90 + k * 13) % 10);
+            c.moveTo(rx - rad - 6 - ox, ly);
+            c.lineTo(rx - rad - 6 - ox - 12 + k * 3, ly);
+          }
+          c.stroke();
         }
         const step = Math.sin(t * (r.run ? 22 : 15) + r.id);
-        c.strokeStyle = '#2b1030';
+        c.strokeStyle = PRINT.ink;
         c.lineWidth = 3;
         c.lineCap = 'round';
         if (!r.trip && !r.fin) {
@@ -430,21 +463,30 @@ class PuppetView implements View {
         if (r.trip) c.rotate(Math.sin(t * 20) * 0.6 + 1.2);
         blob(c, 0, 0, rad, pl.color, t, { seed: r.id, mouth: r.trip ? 'o' : 'smile', squash: r.air ? -0.1 : Math.abs(step) * 0.06 });
         c.restore();
-        if (r.trip) dizzy(c, rx, ry - rad - 6, t, '#FFD23F', 10);
-        if (r.fin) text(c, ['', '1st', '2nd', '3rd'][r.fin] ?? `${r.fin}th`, rx, ry - rad - 10, 12, '#FFD23F', { weight: 700, shadow: true });
+        if (r.trip) dizzy(c, rx, ry - rad - 6, t, PRINT.yellow, 10);
+        if (r.fin) {
+          rr(c, rx - 15, ry - rad - 19, 30, 17, 3);
+          c.fillStyle = PRINT.ink;
+          c.fill();
+          text(c, ['', '1st', '2nd', '3rd'][r.fin] ?? `${r.fin}th`, rx, ry - rad - 10, 12, PRINT.yellow, { weight: 700 });
+        }
       } else {
         // off screen: a little arrow at the edge
         const ex = rx < 0 ? 16 : w - 16;
-        c.fillStyle = pl.color;
+        c.fillStyle = toPrint(pl.color);
+        c.strokeStyle = PRINT.ink;
+        c.lineWidth = 2;
         c.beginPath();
         c.moveTo(ex + (rx < 0 ? -8 : 8), y + lh / 2);
         c.lineTo(ex + (rx < 0 ? 6 : -6), y + lh / 2 - 7);
         c.lineTo(ex + (rx < 0 ? 6 : -6), y + lh / 2 + 7);
+        c.closePath();
         c.fill();
+        c.stroke();
       }
-      text(c, pl.name + (isMe ? ' (yours)' : ''), 8, y + 12, 11, isPup ? '#fff' : 'rgba(255,255,255,.7)', { align: 'left', weight: isPup || isMe ? 700 : 500, shadow: true });
+      text(c, pl.name + (isMe ? ' (yours)' : ''), 12, y + 12, 11, PRINT.ink, { align: 'left', weight: isPup || isMe ? 700 : 500 });
       if (isPup) {
-        c.strokeStyle = '#fff';
+        c.strokeStyle = PRINT.ink;
         c.lineWidth = 2;
         c.setLineDash([6, 5]);
         c.strokeRect(1, y + 1, w - 2, lh - 2);
@@ -455,75 +497,150 @@ class PuppetView implements View {
     const pl = playerById(ctx, s.pup);
     panel2(c, 12, 30, w - 24, 76);
     blob(c, 46, 68, 20, pl.color, t, { seed: 3, mouth: 'smile' });
-    text(c, `You steer ${pl.name}`, 76, 54, 18, '#fff', { align: 'left', weight: 700 });
-    text(c, s.order === 'help' ? 'Secret order: help them win' : 'Secret order: make them lose', 76, 80, 13, s.order === 'help' ? '#3DDC97' : '#FF8FA3', { align: 'left', weight: 600 });
-    if (s.round === s.rounds - 1) text(c, 'Final race ×2', w - 26, 54, 11, '#FFD23F', { align: 'right', weight: 700 });
-    text(c, 'Act natural', w - 26, 80, 11, 'rgba(255,255,255,.5)', { align: 'right' });
+    text(c, `you steer ${pl.name}`, 76, 54, 18, PRINT.ink, { align: 'left', weight: 700, max: w - 190 });
+    const ord = s.order === 'help' ? 'secret order: help them win' : 'secret order: make them lose';
+    c.font = `700 13px ${ROUND}`;
+    swipe(c, 72, 71, Math.min(w - 170, c.measureText(ord).width + 8), 18, s.order === 'help' ? PRINT.teal : PRINT.pink);
+    text(c, ord, 76, 80, 13, PRINT.ink, { align: 'left', weight: 600, max: w - 178 });
+    if (s.round === s.rounds - 1) {
+      rr(c, w - 104, 45, 80, 18, 3);
+      c.fillStyle = PRINT.ink;
+      c.fill();
+      text(c, 'final race ×2', w - 64, 54, 11, PRINT.yellow, { weight: 700, max: 74 });
+    }
+    text(c, 'act natural', w - 26, 80, 11, SOFT, { align: 'right' });
     if (now < s.go) {
-      const n = Math.ceil((s.go - now) / 1000);
-      text(c, n > 2 ? 'Ready' : String(n), w / 2, (y0 + bottom) / 2, 64, '#fff', { weight: 700, shadow: true });
-    } else timeBar(c, w, (s.ends - now) / RACE_MS, '#FFD23F');
+      // the countdown stamps in: lands big and settles each second
+      const n = Math.ceil((s.go - now) / 1000), f = 1 - ((s.go - now) / 1000 - (n - 1)), land = Math.min(1, f / 0.25), sc = 1 + 0.4 * Math.pow(1 - land, 3);
+      c.save();
+      c.translate(w / 2, (y0 + bottom) / 2);
+      c.scale(sc, sc);
+      circlePath(c, 0, 0, 58);
+      c.fillStyle = PRINT.yellow;
+      c.fill();
+      c.lineWidth = 3;
+      c.strokeStyle = PRINT.ink;
+      c.stroke();
+      text(c, n > 2 ? 'ready' : String(n), 0, 0, n > 2 ? 34 : 64, PRINT.ink, { weight: 700, shadow: true });
+      c.restore();
+    } else timeBar(c, w, (s.ends - now) / RACE_MS, PRINT.yellow);
     // controls
     const b = this.btns(), st = pup.st / 100;
     const jumpK = clamp(1 - (t - this.press.jump) / 0.2, 0, 1);
-    glow(c, b.jump.x, b.jump.y, b.jump.r * 1.7, '#FFD23F', 0.35 + jumpK * 0.4);
-    c.fillStyle = '#FFD23F';
-    c.beginPath();
-    c.arc(b.jump.x, b.jump.y, b.jump.r * (1 - jumpK * 0.08), 0, TAU);
+    // jump: a yellow stamp with a hard ink offset that presses down when tapped
+    const jo = 5 * (1 - jumpK);
+    circlePath(c, b.jump.x + 5, b.jump.y + 5, b.jump.r);
+    c.fillStyle = PRINT.ink;
     c.fill();
-    text(c, 'JUMP', b.jump.x, b.jump.y, 22, '#3a2600', { weight: 700 });
-    c.fillStyle = this.running ? '#4CC9F0' : rgba('#4CC9F0', 0.55);
-    c.beginPath();
-    c.arc(b.run.x, b.run.y, b.run.r, 0, TAU);
+    circlePath(c, b.jump.x + 5 - jo, b.jump.y + 5 - jo, b.jump.r);
+    c.fillStyle = PRINT.yellow;
     c.fill();
-    c.strokeStyle = '#fff';
-    c.lineWidth = 5;
+    c.lineWidth = 3;
+    c.strokeStyle = PRINT.ink;
+    c.stroke();
+    text(c, 'jump', b.jump.x + 5 - jo, b.jump.y + 5 - jo, 24, PRINT.ink, { weight: 700 });
+    // sprint: solid blue while held, a halftone tint when not; stamina as a printed ink arc
+    circlePath(c, b.run.x, b.run.y, b.run.r);
+    c.fillStyle = this.running ? PRINT.blue : PRINT.paper;
+    c.fill();
+    if (!this.running) {
+      const bt = halftone(c, PRINT.blue, 6, 0.32);
+      if (bt) {
+        c.fillStyle = bt;
+        c.fill();
+      }
+    }
+    c.lineWidth = 3;
+    c.strokeStyle = PRINT.ink;
+    c.stroke();
+    c.lineWidth = 1;
+    c.beginPath();
+    c.arc(b.run.x, b.run.y, b.run.r + 8, 0, TAU);
+    c.stroke();
+    c.lineWidth = 6;
     c.beginPath();
     c.arc(b.run.x, b.run.y, b.run.r + 8, -Math.PI / 2, -Math.PI / 2 + TAU * st);
     c.stroke();
-    text(c, 'SPRINT', b.run.x, b.run.y - 6, 16, '#06243a', { weight: 700 });
-    text(c, 'hold', b.run.x, b.run.y + 14, 11, '#06243a');
+    const rc = this.running ? PRINT.paper : PRINT.ink;
+    text(c, 'sprint', b.run.x, b.run.y - 6, 17, rc, { weight: 700 });
+    text(c, 'hold', b.run.x, b.run.y + 14, 11, rc);
     const myPlace = [...rs].sort((a, b) => b.x - a.x).findIndex((r) => r.id === ctx.me) + 1;
-    text(c, `Your own runner: ${mine.fin ? 'finished' : `running ${['', '1st', '2nd', '3rd'][myPlace] ?? `${myPlace}th`}`}`, w / 2, h - 30, 12, 'rgba(255,255,255,.75)');
+    text(c, `your own runner: ${mine.fin ? 'finished' : `running ${['', '1st', '2nd', '3rd'][myPlace] ?? `${myPlace}th`}`}`, w / 2, h - 30, 13, PRINT.ink);
   }
 
   private guess(c: C2D, w: number, h: number, t: number, now: number): void {
     const { ctx } = this, s = this.s!;
-    timeBar(c, w, (s.ends - now) / GUESS_MS, '#F15BB5');
-    text(c, 'Who was steering you?', w / 2, 120, 26, '#fff', { weight: 700, shadow: true });
-    text(c, 'Whose thumbs moved when yours tripped?', w / 2, 154, 13, 'rgba(255,255,255,.75)');
-    text(c, 'Catch them: +3. Right order too: +1. Miss: +2 for them', w / 2, 178, 12, 'rgba(255,255,255,.55)', { max: w - 20 });
+    // a stamped poster: yellow and pink plates overprinted behind the headline, halftone in the corner
+    c.save();
+    c.globalCompositeOperation = 'multiply';
+    c.fillStyle = PRINT.yellow;
+    c.fillRect(0, 70, w * 0.86, 90);
+    c.fillStyle = PRINT.pink;
+    c.beginPath();
+    c.moveTo(w * 0.3, 92);
+    c.lineTo(w, 80);
+    c.lineTo(w, 166);
+    c.lineTo(w * 0.24, 166);
+    c.closePath();
+    c.fill();
+    const ht = halftone(c, PRINT.blue, 7, 0.3);
+    if (ht) {
+      c.fillStyle = ht;
+      c.fillRect(0, h - 150, w, 150);
+    }
+    c.restore();
+    timeBar(c, w, (s.ends - now) / GUESS_MS, PRINT.pink);
+    const land = clamp((t - this.guessAt) / 0.3, 0, 1), sc = 1 + 0.35 * Math.pow(1 - land, 3);
+    c.save();
+    c.translate(w / 2, 116);
+    c.scale(sc, sc);
+    text(c, 'who was steering you?', 0, 0, 30, PRINT.ink, { weight: 700, shadow: true, max: w - 30 });
+    c.restore();
+    text(c, 'whose thumbs moved when yours tripped?', w / 2, 148, 13, PRINT.ink, { max: w - 30 });
+    text(c, 'catch them: +3. right order too: +1. miss: +2 for them', w / 2, 184, 12, SOFT, { max: w - 20 });
     for (const o of this.orderCells()) {
-      const on = s.myOrder === o.o, col = o.o === 'help' ? '#3DDC97' : '#FF8FA3';
+      const on = s.myOrder === o.o, col = o.o === 'help' ? PRINT.teal : PRINT.pink;
       panel2(c, o.x, o.y, o.w, o.h, on ? col : undefined);
-      text(c, o.o === 'help' ? 'They helped me' : 'They sank me', o.x + o.w / 2, o.y + o.h / 2, 14, on ? col : 'rgba(255,255,255,.8)', { weight: on ? 700 : 500 });
+      text(c, o.o === 'help' ? 'they helped me' : 'they sank me', o.x + o.w / 2, o.y + o.h / 2, 15, PRINT.ink, { weight: on ? 700 : 500, max: o.w - 12 });
     }
     for (const g of this.guessCells()) {
       const pl = playerById(ctx, g.id), chosen = s.myGuess === g.id;
       panel2(c, g.x, g.y, g.w, g.h, chosen ? pl.color : undefined);
       blob(c, g.x + 30, g.y + g.h / 2, 16, pl.color, t, { seed: g.id, mouth: chosen ? 'o' : 'smile' });
-      text(c, pl.name, g.x + 56, g.y + g.h / 2, 16, '#fff', { align: 'left', weight: 600 });
+      text(c, pl.name, g.x + 56, g.y + g.h / 2, 17, PRINT.ink, { align: 'left', weight: 600, max: g.w - 64 });
     }
-    text(c, s.myGuess === undefined ? 'Tap a name' : `Locked in. ${s.guessed} of ${ctx.players.length} guessed`, w / 2, h - 60, 15, '#fff', { weight: 600 });
+    text(c, s.myGuess === undefined ? 'tap a name' : `locked in. ${s.guessed} of ${ctx.players.length} guessed`, w / 2, h - 60, 16, PRINT.ink, { weight: 600 });
   }
 
   private revealScreen(c: C2D, w: number, h: number, t: number): void {
     const { ctx } = this, s = this.s!, rv = s.reveal ?? [];
-    text(c, 'The strings', w / 2, 70, 28, '#fff', { weight: 700, shadow: true });
+    swipe(c, w / 2 - 92, 52, 184, 38, PRINT.yellow);
+    text(c, 'the strings', w / 2, 70, 30, PRINT.ink, { weight: 700, shadow: true });
     const right = s.myGuess !== undefined && s.myGuess === s.truth;
-    if (s.truth !== undefined) text(c, right ? `You caught ${playerById(ctx, s.truth).name}!` : `It was ${playerById(ctx, s.truth).name}`, w / 2, 106, 18, right ? '#3DDC97' : '#FFD23F', { weight: 700 });
-    if (s.gain !== undefined) text(c, `+${s.gain} for you this race${s.round === s.rounds - 1 ? ' (×2)' : ''}`, w / 2, 130, 13, 'rgba(255,255,255,.75)', { weight: 600 });
+    if (s.truth !== undefined) {
+      const line = right ? `you caught ${playerById(ctx, s.truth).name}!` : `it was ${playerById(ctx, s.truth).name}`;
+      c.font = `700 18px ${ROUND}`;
+      const lw = Math.min(w - 40, c.measureText(line).width + 14);
+      swipe(c, w / 2 - lw / 2, 95, lw, 22, right ? PRINT.teal : PRINT.pink);
+      text(c, line, w / 2, 106, 18, PRINT.ink, { weight: 700, max: w - 48 });
+    }
+    if (s.gain !== undefined) text(c, `+${s.gain} for you this race${s.round === s.rounds - 1 ? ' (×2)' : ''}`, w / 2, 132, 13, PRINT.ink, { weight: 600 });
     const k = clamp((t - this.bannerAt) / 2.5, 0, 1);
     rv.forEach((r, i) => {
       const y = 176 + i * 52, a = clamp(k * rv.length - i, 0, 1);
       if (a <= 0) return;
       const fp = playerById(ctx, r.from), tp = playerById(ctx, r.to);
       c.save();
-      c.globalAlpha = a;
-      panel2(c, 16, y - 22, w - 32, 44, r.from === ctx.me || r.to === ctx.me ? '#ffffff' : undefined);
+      c.globalAlpha = Math.min(1, a * 2);
+      // each line stamps down: lands a little big and settles
+      const st = 1 + 0.12 * Math.pow(1 - a, 3);
+      c.translate(w / 2, y);
+      c.scale(st, st);
+      c.translate(-w / 2, -y);
+      panel2(c, 16, y - 22, w - 32, 44, r.from === ctx.me || r.to === ctx.me ? PRINT.yellow : undefined);
       blob(c, 40, y, 13, fp.color, t, { seed: r.from });
-      text(c, fp.name, 60, y, 14, '#fff', { align: 'left', weight: 600, max: w * 0.2 });
-      c.strokeStyle = 'rgba(255,255,255,.7)';
+      text(c, fp.name, 60, y, 14, PRINT.ink, { align: 'left', weight: 600, max: w * 0.2 });
+      c.strokeStyle = PRINT.ink;
       c.lineWidth = 2;
       c.setLineDash([4, 4]);
       c.beginPath();
@@ -532,24 +649,151 @@ class PuppetView implements View {
       c.stroke();
       c.setLineDash([]);
       blob(c, w * 0.5, y, 13, tp.color, t, { seed: r.to });
-      text(c, tp.name, w * 0.5 + 20, y, 14, '#fff', { align: 'left', weight: 600, max: w * 0.18 });
-      text(c, r.order === 'help' ? (r.ok ? 'helped them' : 'help failed') : r.ok ? 'sank them' : 'sink failed', w - 26, y - 7, 11, r.ok ? '#3DDC97' : '#FF8FA3', { align: 'right', weight: 700 });
-      text(c, r.caught ? 'caught!' : 'stayed hidden', w - 26, y + 8, 10, r.caught ? '#FFD23F' : 'rgba(255,255,255,.6)', { align: 'right', weight: r.caught ? 700 : 500 });
+      text(c, tp.name, w * 0.5 + 20, y, 14, PRINT.ink, { align: 'left', weight: 600, max: w * 0.18 });
+      const res = r.order === 'help' ? (r.ok ? 'helped them' : 'help failed') : r.ok ? 'sank them' : 'sink failed';
+      c.font = `700 11px ${ROUND}`;
+      const rw = c.measureText(res).width + 8;
+      swipe(c, w - 30 - rw + 4, y - 15, rw, 15, r.ok ? PRINT.teal : PRINT.pink);
+      text(c, res, w - 26, y - 7, 11, PRINT.ink, { align: 'right', weight: 700 });
+      text(c, r.caught ? 'caught!' : 'stayed hidden', w - 26, y + 9, 10, r.caught ? PRINT.ink : SOFT, { align: 'right', weight: r.caught ? 700 : 500 });
       c.restore();
     });
     const scores = Object.entries(s.scores).sort((a, b) => b[1] - a[1]);
-    text(c, scores.map(([id, v]) => `${playerById(ctx, Number(id)).name} ${v}`).join('   '), w / 2, h - 50, 13, 'rgba(255,255,255,.8)', { max: w - 20 });
-    text(c, s.round + 1 < ROUNDS ? 'New strings next race' : 'Final scores', w / 2, h - 26, 12, 'rgba(255,255,255,.5)');
+    text(c, scores.map(([id, v]) => `${playerById(ctx, Number(id)).name} ${v}`).join('   '), w / 2, h - 50, 13, PRINT.ink, { max: w - 20 });
+    text(c, s.round + 1 < ROUNDS ? 'new strings next race' : 'final scores', w / 2, h - 26, 12, SOFT);
   }
 }
 
-function panel2(c: C2D, x: number, y: number, w: number, h: number, edge?: string): void {
-  rr(c, x, y, w, h, 16);
-  c.fillStyle = 'rgba(4,30,20,.55)';
+// ---- Print look, local to this game: riso cut-outs, printed strips, stamped type ----
+
+const SOFT = '#4A4766'; // dark ink at a lighter weight, for secondary lines on cream
+const toPrint = (col: string) => ink(col);
+
+/** Stamped text in Adventor, lowercase as written; a slipped pink copy behind when asked. */
+function text(c: C2D, s: string, x: number, y: number, size: number, col: string = PRINT.ink, o: { align?: CanvasTextAlign; weight?: number; max?: number; shadow?: boolean } = {}): void {
+  c.font = `700 ${size}px ${ROUND}`;
+  c.textAlign = o.align ?? 'center';
+  c.textBaseline = 'middle';
+  let sc = 1;
+  if (o.max) {
+    const tw = c.measureText(s).width;
+    if (tw > o.max) sc = o.max / tw;
+  }
+  c.save();
+  c.translate(x, y);
+  c.scale(sc, 1);
+  if (o.shadow) {
+    c.fillStyle = PRINT.pink;
+    c.fillText(s, Math.max(2, size * 0.08), Math.max(1.5, size * 0.06));
+  }
+  c.fillStyle = col;
+  c.fillText(s, 0, 0);
+  c.restore();
+}
+
+/** A riso cut-out runner: flat ink disc, halftone shade, outline plate slipped off the colour, eyes and mouth. */
+function blob(c: C2D, x: number, y: number, r: number, col: string, t = 0, o: { seed?: number; mouth?: 'o' | 'smile'; squash?: number } = {}): void {
+  const sq = o.squash ?? 0, seed = o.seed ?? 0;
+  c.save();
+  c.translate(x, y);
+  c.scale(1 + sq, 1 - sq);
+  circlePath(c, 0, 0, r);
+  c.fillStyle = toPrint(col);
   c.fill();
-  c.strokeStyle = edge ? rgba(edge, 0.9) : 'rgba(255,255,255,.15)';
-  c.lineWidth = edge ? 3 : 1.5;
+  c.save();
+  c.clip();
+  const p = halftone(c, PRINT.ink, 5, 0.28);
+  if (p) {
+    c.globalCompositeOperation = 'multiply';
+    c.fillStyle = p;
+    c.beginPath();
+    c.arc(r * 0.6, r * 0.6, r * 1.05, 0, TAU);
+    c.fill();
+  }
+  c.restore();
+  circlePath(c, r * 0.08, r * 0.06, r);
+  c.lineWidth = Math.max(1.8, r * 0.11);
+  c.strokeStyle = PRINT.ink;
   c.stroke();
+  const blink = Math.sin(t * 1.7 + seed * 3.1) > 0.985;
+  for (const s2 of [-1, 1]) {
+    const ex = s2 * r * 0.3, ey = -r * 0.1;
+    c.fillStyle = PRINT.paper;
+    c.beginPath();
+    c.ellipse(ex, ey, r * 0.19, blink ? r * 0.04 : r * 0.24, 0, 0, TAU);
+    c.fill();
+    if (!blink) {
+      c.fillStyle = PRINT.ink;
+      c.beginPath();
+      c.arc(ex, ey + r * 0.05, r * 0.1, 0, TAU);
+      c.fill();
+    }
+  }
+  c.strokeStyle = PRINT.ink;
+  c.lineWidth = Math.max(1.4, r * 0.08);
+  c.beginPath();
+  if (o.mouth === 'o') c.ellipse(0, r * 0.4, r * 0.13, r * 0.11, 0, 0, TAU);
+  else c.arc(0, r * 0.28, r * 0.2, 0.2 * Math.PI, 0.8 * Math.PI);
+  c.stroke();
+  c.restore();
+}
+
+/** Tripped: three little printed stars spinning round the head. */
+function dizzy(c: C2D, x: number, y: number, t: number, _col = PRINT.yellow, r = 12): void {
+  for (let i = 0; i < 3; i++) {
+    const an = t * 5 + (i * TAU) / 3, px = x + Math.cos(an) * r, py = y + Math.sin(an) * r * 0.35;
+    c.fillStyle = PRINT.ink;
+    c.beginPath();
+    for (let k = 0; k < 8; k++) {
+      const a2 = (k / 8) * TAU, rr2 = k % 2 ? 1.8 : 4.5;
+      k ? c.lineTo(px + Math.cos(a2) * rr2, py + Math.sin(a2) * rr2) : c.moveTo(px + Math.cos(a2) * rr2, py + Math.sin(a2) * rr2);
+    }
+    c.closePath();
+    c.fill();
+  }
+}
+
+/** A printed card: cream stock, ink key line, and when picked a riso colour plate slipped under it. */
+function panel2(c: C2D, x: number, y: number, w: number, h: number, edge?: string): void {
+  if (edge) {
+    rr(c, x + 5, y + 4, w, h, 6);
+    c.save();
+    c.globalCompositeOperation = 'multiply';
+    c.fillStyle = toPrint(edge);
+    c.fill();
+    c.restore();
+  }
+  rr(c, x, y, w, h, 6);
+  c.fillStyle = edge ? toPrint(edge) : PRINT.paper;
+  c.fill();
+  if (edge) {
+    const p = halftone(c, PRINT.ink, 6, 0.16);
+    if (p) {
+      c.save();
+      c.globalCompositeOperation = 'multiply';
+      c.fillStyle = p;
+      c.fill();
+      c.restore();
+    }
+  }
+  c.lineWidth = edge ? 3 : 2;
+  c.strokeStyle = PRINT.ink;
+  c.stroke();
+}
+
+/** A colour swipe printed behind a line of type. */
+function swipe(c: C2D, x: number, y: number, w: number, h: number, col: string): void {
+  c.save();
+  c.globalCompositeOperation = 'multiply';
+  c.fillStyle = col;
+  c.beginPath();
+  c.moveTo(x, y + 2);
+  c.lineTo(x + w, y);
+  c.lineTo(x + w - 3, y + h);
+  c.lineTo(x + 2, y + h - 1);
+  c.closePath();
+  c.fill();
+  c.restore();
 }
 
 export const puppetSwap: GameDef = {

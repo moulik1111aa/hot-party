@@ -1,9 +1,11 @@
 // Effects layer shared by every game: particle bursts, ring shockwaves, floating score text,
 // screen shake, flashes and short slow motion. Games add effects; the shell draws and ages them.
+// Drawn as flat cut paper (Shapes look): outlined bits of card, ink-edged rings, stamped capitals. No glow.
 
-import { TAU, easeOut, glow, rgba, text, type C2D } from './draw.ts';
+import { TAU, easeOut, rgba, type C2D } from './draw.ts';
+import { HEAD, SHAPES, ink } from './theme.ts';
 
-interface Particle { x: number; y: number; vx: number; vy: number; life: number; max: number; r: number; col: string; g: number; spark: boolean }
+interface Particle { x: number; y: number; vx: number; vy: number; life: number; max: number; r: number; col: string; g: number; spark: boolean; form: number; spin: number }
 interface Ring { x: number; y: number; r0: number; r1: number; life: number; max: number; col: string; w: number }
 interface Float { s: string; x: number; y: number; life: number; max: number; col: string; size: number }
 interface Flight { x0: number; y0: number; x1: number; y1: number; life: number; max: number; col: string; done?: () => void }
@@ -26,26 +28,26 @@ export class Fx {
     if (this.reduced) n = Math.ceil(n / 3);
     for (let i = 0; i < n && this.ps.length < 700; i++) {
       const a = Math.random() * TAU, v = speed * (0.35 + Math.random() * 0.75), life = 0.45 + Math.random() * 0.5;
-      this.ps.push({ x, y, vx: Math.cos(a) * v, vy: Math.sin(a) * v, life, max: life, r: (o.size ?? 3) * (0.6 + Math.random() * 0.8), col: i % 4 === 0 ? '#ffffff' : col, g: o.gravity ?? 260, spark: o.spark ?? true });
+      this.ps.push({ x, y, vx: Math.cos(a) * v, vy: Math.sin(a) * v, life, max: life, r: (o.size ?? 3) * (0.7 + Math.random() * 0.8), col: i % 4 === 0 ? SHAPES.paper : ink(col), g: o.gravity ?? 260, spark: o.spark ?? true, form: i % 3, spin: (Math.random() - 0.5) * 12 });
     }
   }
   /** Confetti from the top for wins. */
-  confetti(w: number, n = 80, cols = ['#FF4D6D', '#FFD23F', '#3DDC97', '#4CC9F0', '#9B5DE5']): void {
+  confetti(w: number, n = 80, cols = [SHAPES.tomato, SHAPES.sun, SHAPES.mint, SHAPES.cobalt, SHAPES.pink]): void {
     if (this.reduced) n = Math.ceil(n / 4);
     for (let i = 0; i < n && this.ps.length < 700; i++) {
       const life = 1.6 + Math.random() * 1.2;
-      this.ps.push({ x: Math.random() * w, y: -10 - Math.random() * 60, vx: (Math.random() - 0.5) * 80, vy: 60 + Math.random() * 120, life, max: life, r: 3 + Math.random() * 3, col: cols[i % cols.length], g: 90, spark: false });
+      this.ps.push({ x: Math.random() * w, y: -10 - Math.random() * 60, vx: (Math.random() - 0.5) * 80, vy: 60 + Math.random() * 120, life, max: life, r: 4 + Math.random() * 4, col: ink(cols[i % cols.length]), g: 90, spark: false, form: i % 4, spin: (Math.random() - 0.5) * 8 });
     }
   }
   ringAt(x: number, y: number, col: string, r1 = 70, o: { r0?: number; life?: number; width?: number } = {}): void {
-    this.rings.push({ x, y, r0: o.r0 ?? 6, r1, life: o.life ?? 0.5, max: o.life ?? 0.5, col, w: o.width ?? 5 });
+    this.rings.push({ x, y, r0: o.r0 ?? 6, r1, life: o.life ?? 0.5, max: o.life ?? 0.5, col: ink(col), w: o.width ?? 5 });
   }
   float(s: string, x: number, y: number, col = '#fff', size = 22): void {
-    this.floats.push({ s, x, y, life: 1.1, max: 1.1, col, size });
+    this.floats.push({ s, x, y, life: 1.1, max: 1.1, col: col.toLowerCase() === '#fff' || col.toLowerCase() === '#ffffff' ? SHAPES.paper : ink(col), size });
   }
   /** A coin that flies from one point to another (score into a counter). */
   fly(x0: number, y0: number, x1: number, y1: number, col: string, done?: () => void): void {
-    this.flights.push({ x0, y0, x1, y1, life: 0.6, max: 0.6, col, done });
+    this.flights.push({ x0, y0, x1, y1, life: 0.6, max: 0.6, col: ink(col), done });
   }
   shake(amount: number): void {
     if (!this.reduced) this.shakeAmt = Math.max(this.shakeAmt, amount);
@@ -98,46 +100,76 @@ export class Fx {
 
   draw(c: C2D, w: number, h: number): void {
     c.save();
+    c.lineJoin = 'round';
     for (const r of this.rings) {
-      const k = 1 - r.life / r.max, e = easeOut(k);
-      c.globalAlpha = 1 - k;
-      c.strokeStyle = r.col;
-      c.lineWidth = r.w * (1 - k) + 0.5;
+      // an ink ring with the colour ring on top, thinning as it grows
+      const k = 1 - r.life / r.max, e = easeOut(k), rad = r.r0 + (r.r1 - r.r0) * e, lw = r.w * (1 - k) + 1;
+      c.globalAlpha = Math.min(1, (1 - k) * 2);
       c.beginPath();
-      c.arc(r.x, r.y, r.r0 + (r.r1 - r.r0) * e, 0, TAU);
+      c.arc(r.x, r.y, rad, 0, TAU);
+      c.strokeStyle = SHAPES.ink;
+      c.lineWidth = lw + 3;
+      c.stroke();
+      c.strokeStyle = r.col;
+      c.lineWidth = lw;
       c.stroke();
     }
-    c.globalCompositeOperation = 'lighter';
+    c.strokeStyle = SHAPES.ink;
     for (const p of this.ps) {
       const k = p.life / p.max;
-      c.globalAlpha = Math.min(1, k * 1.5);
+      c.globalAlpha = Math.min(1, k * 2.5);
+      const r = p.spark ? p.r * (0.5 + 0.5 * k) : p.r;
+      c.save();
+      c.translate(p.x, p.y);
+      c.rotate(p.spin * (p.max - p.life));
+      c.beginPath();
+      if (p.form === 0 || r < 2) c.arc(0, 0, r, 0, TAU);
+      else if (p.form === 1) {
+        c.moveTo(0, -r * 1.1);
+        c.lineTo(r, r * 0.8);
+        c.lineTo(-r, r * 0.8);
+        c.closePath();
+      } else if (p.form === 2) c.rect(-r, -r * 0.5, r * 2, r);
+      else c.arc(0, 0, r, 0, Math.PI);
       c.fillStyle = p.col;
-      if (p.spark) {
-        c.beginPath();
-        c.arc(p.x, p.y, p.r * (0.4 + 0.6 * k), 0, TAU);
-        c.fill();
-      } else {
-        c.save();
-        c.translate(p.x, p.y);
-        c.rotate(p.life * 6);
-        c.fillRect(-p.r, -p.r * 0.5, p.r * 2, p.r);
-        c.restore();
+      c.fill();
+      if (r >= 2) {
+        c.lineWidth = Math.min(2, r * 0.4);
+        c.stroke();
       }
+      c.restore();
     }
-    c.globalCompositeOperation = 'source-over';
+    c.globalAlpha = 1;
     for (const f of this.flights) {
       const k = easeOut(1 - f.life / f.max), x = f.x0 + (f.x1 - f.x0) * k, y = f.y0 + (f.y1 - f.y0) * k - Math.sin(k * Math.PI) * 60;
-      c.globalAlpha = 1;
-      glow(c, x, y, 18, f.col, 0.8);
-      c.fillStyle = '#fff';
+      c.fillStyle = SHAPES.ink;
       c.beginPath();
-      c.arc(x, y, 4, 0, TAU);
+      c.arc(x + 2.5, y + 2.5, 8, 0, TAU);
       c.fill();
+      c.beginPath();
+      c.arc(x, y, 8, 0, TAU);
+      c.fillStyle = f.col;
+      c.fill();
+      c.lineWidth = 2.5;
+      c.stroke();
     }
     for (const f of this.floats) {
       const k = 1 - f.life / f.max;
       const pop = k < 0.15 ? 0.6 + (k / 0.15) * 0.5 : 1.1 - Math.min(0.1, (k - 0.15) * 0.4);
-      text(c, f.s, f.x, f.y - easeOut(k) * 46, f.size * pop, f.col, { weight: 700, shadow: true, alpha: k > 0.7 ? (1 - k) / 0.3 : 1 });
+      const size = f.size * pop * 1.1, y = f.y - easeOut(k) * 46;
+      c.globalAlpha = k > 0.7 ? (1 - k) / 0.3 : 1;
+      c.font = `700 ${size}px ${HEAD}`;
+      c.textAlign = 'center';
+      c.textBaseline = 'middle';
+      const s = f.s.toUpperCase(), off = Math.max(2, size * 0.09);
+      c.lineWidth = Math.max(3, size * 0.16);
+      c.strokeStyle = SHAPES.ink;
+      c.fillStyle = SHAPES.ink;
+      c.strokeText(s, f.x + off, y + off);
+      c.fillText(s, f.x + off, y + off);
+      c.strokeText(s, f.x, y);
+      c.fillStyle = f.col;
+      c.fillText(s, f.x, y);
     }
     c.restore();
     if (this.flashA > 0.01) {

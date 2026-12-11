@@ -1,6 +1,7 @@
 // Helpers shared by the games: smooth motion between snapshots, touch input, a thumb joystick and the HUD.
 
-import { FONT, TAU, clamp, glow, rgba, rr, text, type C2D } from '../render/draw.ts';
+import { TAU, clamp, type C2D } from '../render/draw.ts';
+import { HEAD, SHAPES, UI, ink, isDark } from '../render/theme.ts';
 import type { ViewCtx } from './api.ts';
 
 /** How far behind the host clock screens draw, so there is always a later snapshot to blend toward. */
@@ -167,39 +168,49 @@ export class Stick {
   }
   draw(c: C2D, col: string): void {
     if (!this.on) return;
+    // a flat paper ring with an ink outline, and a cut-out knob in the player's ink with a hard shadow
     c.save();
-    c.globalAlpha = 0.9;
-    c.fillStyle = 'rgba(255,255,255,.08)';
-    c.strokeStyle = 'rgba(255,255,255,.25)';
-    c.lineWidth = 2;
+    c.globalAlpha = 0.92;
     c.beginPath();
     c.arc(this.ox, this.oy, this.radius, 0, TAU);
+    c.fillStyle = 'rgba(243,238,228,.55)';
     c.fill();
+    c.lineWidth = 3;
+    c.strokeStyle = SHAPES.ink;
+    c.setLineDash([8, 7]);
     c.stroke();
-    glow(c, this.ox + this.x * this.radius, this.oy + this.y * this.radius, 40, col, 0.5);
-    c.fillStyle = rgba('#ffffff', 0.85);
+    c.setLineDash([]);
+    c.globalAlpha = 1;
+    const kx = this.ox + this.x * this.radius, ky = this.oy + this.y * this.radius;
+    c.fillStyle = SHAPES.ink;
     c.beginPath();
-    c.arc(this.ox + this.x * this.radius, this.oy + this.y * this.radius, 20, 0, TAU);
+    c.arc(kx + 4, ky + 4, 20, 0, TAU);
     c.fill();
+    c.beginPath();
+    c.arc(kx, ky, 20, 0, TAU);
+    c.fillStyle = ink(col);
+    c.fill();
+    c.lineWidth = 3.5;
+    c.stroke();
     c.restore();
   }
 }
 
-/** Time bar along the top: k from 1 (full) to 0. */
+/** Time bar along the top: k from 1 (full) to 0. A square flat bar with an ink rule under it. */
 export function timeBar(c: C2D, w: number, k: number, col: string, y = 0): void {
   k = clamp(k, 0, 1);
   c.save();
-  c.fillStyle = 'rgba(0,0,0,.3)';
-  c.fillRect(0, y, w, 5);
-  const g = c.createLinearGradient(0, 0, w, 0);
-  g.addColorStop(0, col);
-  g.addColorStop(1, '#ffffff');
-  c.fillStyle = k < 0.15 && Math.floor(performance.now() / 180) % 2 ? '#FF4D6D' : g;
-  c.fillRect(0, y, w * k, 5);
+  c.fillStyle = SHAPES.paper;
+  c.fillRect(0, y, w, 7);
+  c.fillStyle = k < 0.15 && Math.floor(performance.now() / 180) % 2 ? SHAPES.tomato : ink(col);
+  c.fillRect(0, y, w * k, 7);
+  c.fillStyle = SHAPES.ink;
+  c.fillRect(0, y + 7, w, 2.5);
+  if (k > 0 && k < 1) c.fillRect(w * k - 1.5, y, 3, 7);
   c.restore();
 }
 
-/** A row of score chips: everyone's colour and score, me highlighted. */
+/** A row of score chips: everyone's colour and score, me highlighted (paper tags, ink outlines). */
 export function scoreRow(c: C2D, ctx: ViewCtx, scores: Record<number, number> | Map<number, number>, y: number, w: number): void {
   const get = (id: number) => (scores instanceof Map ? scores.get(id) : scores[id]) ?? 0;
   const ps = ctx.players;
@@ -207,45 +218,76 @@ export function scoreRow(c: C2D, ctx: ViewCtx, scores: Record<number, number> | 
   const items = ps.map((p) => ({ p, label: `${p.name.slice(0, 7)} ${get(p.id)}` }));
   let size = 13, widths: number[] = [];
   for (; size >= 8; size--) {
-    c.font = `600 ${size}px ${FONT}`;
-    widths = items.map((i) => c.measureText(i.label).width + size * 2.4);
-    if (widths.reduce((a, b) => a + b, 0) + (items.length - 1) * 5 <= w - 12) break;
+    c.font = `700 ${size}px ${UI}`;
+    widths = items.map((i) => c.measureText(i.label).width + size * 2.5);
+    if (widths.reduce((a, b) => a + b, 0) + (items.length - 1) * 6 <= w - 14) break;
   }
-  const total = widths.reduce((a, b) => a + b, 0) + (items.length - 1) * 5;
+  const total = widths.reduce((a, b) => a + b, 0) + (items.length - 1) * 6;
   let x = Math.max(6, (w - total) / 2);
+  c.lineJoin = 'round';
   items.forEach((it, i) => {
-    const bw = widths[i], h = size * 2;
-    rr(c, x, y, bw, h, h / 2);
-    c.fillStyle = it.p.id === ctx.me ? rgba(it.p.color, 0.45) : 'rgba(10,6,30,.55)';
-    c.fill();
-    if (it.p.id === ctx.me) {
-      c.strokeStyle = it.p.color;
-      c.lineWidth = 1.5;
-      c.stroke();
+    const bw = widths[i], h = size * 2, me = it.p.id === ctx.me, col = ink(it.p.color);
+    const fill = me ? col : '#FFFFFF', txt = me && isDark(col) ? '#FFFFFF' : SHAPES.ink;
+    if (me) {
+      c.fillStyle = SHAPES.ink;
+      c.beginPath();
+      c.roundRect(x + 2.5, y + 2.5, bw, h, h / 2);
+      c.fill();
     }
-    c.fillStyle = it.p.color;
     c.beginPath();
-    c.arc(x + h / 2, y + h / 2, size * 0.38, 0, TAU);
+    c.roundRect(x, y, bw, h, h / 2);
+    c.fillStyle = fill;
     c.fill();
-    text(c, it.label, x + h * 0.85, y + h / 2 + 0.5, size, '#fff', { align: 'left' });
-    x += bw + 5;
+    c.lineWidth = me ? 2.5 : 1.8;
+    c.strokeStyle = SHAPES.ink;
+    c.stroke();
+    c.beginPath();
+    c.arc(x + h / 2, y + h / 2, size * 0.4, 0, TAU);
+    c.fillStyle = me ? '#FFFFFF' : col;
+    c.fill();
+    c.lineWidth = 1.5;
+    c.stroke();
+    c.font = `700 ${size}px ${UI}`;
+    c.textAlign = 'left';
+    c.textBaseline = 'middle';
+    c.fillStyle = txt;
+    c.fillText(it.label, x + h * 0.88, y + h / 2 + 0.5);
+    x += bw + 6;
   });
   c.restore();
 }
 
-/** A centred banner for big moments ("Lot 3", "Bloom!"). k is its age in 0..1. */
+/** A centred banner for big moments ("Lot 3", "Bloom!"): condensed capitals cut from paper, ink outline and a hard
+ * shadow, so it reads on any game background. k is its age in 0..1. */
 export function banner(c: C2D, w: number, h: number, s: string, k: number, col = '#fff', size = 44): void {
   if (k < 0 || k > 1) return;
-  const inK = Math.min(1, k / 0.18), outK = k > 0.75 ? (k - 0.75) / 0.25 : 0;
-  const sc = 0.6 + 0.4 * (1 - Math.pow(1 - inK, 3)) + outK * 0.15;
-  // shrink a long line so it fits the screen at its largest
-  c.font = `700 ${size}px Fredoka, sans-serif`;
-  const tw = c.measureText(s).width * 1.15;
+  const inK = Math.min(1, k / 0.16), outK = k > 0.75 ? (k - 0.75) / 0.25 : 0;
+  // arrive fast with a small overshoot, settle, then lift away
+  const e = inK < 1 ? 1 + 2.2 * Math.pow(inK - 1, 3) + 1.2 * Math.pow(inK - 1, 2) : 1;
+  const sc = 0.5 + 0.5 * e + outK * 0.12;
+  const t = s.toUpperCase();
+  size *= 1.12;
+  c.font = `700 ${size}px ${HEAD}`;
+  const tw = c.measureText(t).width * 1.12;
   if (tw > w * 0.88) size *= (w * 0.88) / tw;
+  const fill = col.toLowerCase() === '#fff' || col.toLowerCase() === '#ffffff' ? SHAPES.paper : ink(col);
   c.save();
-  c.translate(w / 2, h / 2);
+  c.translate(w / 2, h / 2 - outK * 20);
   c.scale(sc, sc);
-  text(c, s, 0, 0, size, col, { weight: 700, shadow: true, alpha: 1 - outK });
+  c.globalAlpha = 1 - outK;
+  c.font = `700 ${size}px ${HEAD}`;
+  c.textAlign = 'center';
+  c.textBaseline = 'middle';
+  c.lineJoin = 'round';
+  const lw = Math.max(4, size * 0.13), off = Math.max(3, size * 0.09);
+  c.lineWidth = lw;
+  c.strokeStyle = SHAPES.ink;
+  c.fillStyle = SHAPES.ink;
+  c.strokeText(t, off, off);
+  c.fillText(t, off, off);
+  c.strokeText(t, 0, 0);
+  c.fillStyle = fill;
+  c.fillText(t, 0, 0);
   c.restore();
 }
 

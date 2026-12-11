@@ -3,5 +3,5 @@
   "appName": "Hot",
   "webDir": "dist",
   "server": { "androidScheme": "http", "cleartext": true },
-  "android": { "allowMixedContent": true, "backgroundColor": "#120726" }
+  "android": { "allowMixedContent": true, "backgroundColor": "#F3EEE4" }
 }

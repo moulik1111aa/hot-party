@@ -2,19 +2,19 @@
 // only fog around them and the glowing arrows their navigator drops, three at a time. No talking!
 // First runner to the treasure wins the round for their team. The navigator changes every round.
 
-import { TAU, bg, blob, clamp, gem, glow, hash, mix, rgba, rr, text, vignette, type C2D } from '../render/draw.ts';
+import { TAU, clamp, hash, mix, rgba, type C2D } from '../render/draw.ts';
+import { HEAD, NOTE, grid, ink, say } from '../render/theme.ts';
 import { rng, type GameDef, type HostApi, type HostGame, type Rank, type View, type ViewCtx } from './api.ts';
-import { banner, playerById, pointer, scoreRow, timeBar } from './kit.ts';
+import { playerById, pointer } from './kit.ts';
 
 export const COLS = 9, ROWS = 11;
 const ROUND_MS = 45000, HINT_MS = 15000, BREAK_MS = 3500, STEP_MS = 150, ARROWS = 3, GOLD_PTS = 3;
 /** Big rooms (6-8) have two or three runners a side: more shards, and the chest needs two of them. */
 export const shardCount = (n: number) => (n >= 6 ? 6 : 4);
 const keysNeeded = (n: number) => (n >= 6 ? 2 : 1);
-const SHARD_COL = '#C77DFF';
 export const DIRS = [[0, -1], [1, 0], [0, 1], [-1, 0]] as const; // up right down left
 const WALL = [1, 2, 4, 8];
-const TEAM_COL = ['#FF6B6B', '#4CC9F0'];
+const TEAM_COL = ['#D7263D', NOTE.pen]; // red pen, blue pen
 const TEAM_NAME = ['Red', 'Blue'];
 
 export interface Maze { w: Uint8Array; starts: [number, number][]; gold: [number, number]; shards: [number, number][] }
@@ -267,6 +267,9 @@ class WhisperView implements View {
   private grid = { ox: 0, oy: 0, cs: 30 };
   private lastStep = 0;
   private lastArrowKey = '';
+  private roundAt = -9;
+  private fog: HTMLCanvasElement | null = null;
+  private fogKey = '';
 
   isNav(): boolean {
     return !!this.s && this.s.nav[this.s.team] === this.ctx.me;
@@ -329,6 +332,7 @@ class WhisperView implements View {
       const nav = s.nav[s.team] === this.ctx.me;
       this.bannerText = (s.fin ? 'Final round, double points! ' : '') + (nav ? 'You are the navigator' : `${playerById(this.ctx, s.nav[s.team]).name} navigates`);
       this.bannerAt = this.t;
+      this.roundAt = this.t;
     }
     const key = JSON.stringify(s.arrows);
     if (key !== this.lastArrowKey && this.lastArrowKey && !this.isNav()) this.ctx.sound.pop();
@@ -361,7 +365,7 @@ class WhisperView implements View {
       this.bannerText = mine ? `${playerById(ctx, e.by).name} found it! +${e.pts}` : `Team ${TEAM_NAME[e.team]} got there first`;
       this.bannerAt = this.t;
       if (mine) {
-        ctx.fx.confetti(this.w, 90, ['#FFD23F', TEAM_COL[e.team], '#fff']);
+        ctx.fx.confetti(this.w, 90, [NOTE.yellow, NOTE.pink, NOTE.green, TEAM_COL[e.team]]);
         ctx.sound.win();
         ctx.sound.buzz(80);
       } else {
@@ -380,16 +384,11 @@ class WhisperView implements View {
     this.w = w;
     this.h = h;
     const { ctx } = this, s = this.s, m = this.m;
-    bg(c, w, h, '#24506d', '#16304a', '#081220');
-    // slow dust in the air
-    for (let k = 0; k < 26; k++) {
-      const x = (hash(k) * w + t * (6 + hash(k + 9) * 10)) % w, y = (hash(k + 3) * h - t * (4 + hash(k + 5) * 8) + h * 4) % h;
-      c.fillStyle = `rgba(190,230,255,${0.08 + 0.12 * hash(k + 7)})`;
-      c.beginPath();
-      c.arc(x, y, 1 + hash(k + 1) * 1.6, 0, TAU);
-      c.fill();
+    // Notebook: navy pen on graph paper, highlighter for what matters
+    if (!s || !m) {
+      grid(c, w, h, 12, NOTE.paper, NOTE.grid, NOTE.grid5);
+      return;
     }
-    if (!s || !m) return;
     const now = ctx.clock(), nav = this.isNav(), reveal = s.ph !== 'play';
     // geometry: the navigator sees the whole maze; a runner sees a close-up that follows them
     let cs: number, ox: number, oy: number;
@@ -406,191 +405,199 @@ class WhisperView implements View {
       oy = (h - 200) / 2 + 30 - (this.cam.y + 0.5) * cs;
     }
     this.grid = { ox, oy, cs };
+    // the graph paper is ruled to the maze: four squares to a cell, so the maze sits on the grid
+    grid(c, w, h, cs / 4, NOTE.paper, NOTE.grid, NOTE.grid5, ox, oy);
     const X = (x: number) => ox + (x + 0.5) * cs, Y = (y: number) => oy + (y + 0.5) * cs;
     const near = (x: number, y: number) => Math.abs(x - s.me.x) + Math.abs(y - s.me.y) <= 1;
     const visible = (x: number, y: number) => nav || reveal || near(x, y);
+    const team = TEAM_COL[s.team], drawK = clamp((t - this.roundAt) / 0.7, 0, 1);
     c.save();
     if (!nav && !reveal) {
       c.beginPath();
       c.rect(0, 96, w, h - 96 - 190);
       c.clip();
     }
-    // the navigator's map sits in a carved frame
+    // the navigator's map: a ruled border with measuring ticks
     if (nav || reveal) {
-      const fw = cs * COLS, fh = cs * ROWS, pad = 10;
-      c.save();
-      c.shadowColor = 'rgba(0,0,0,.5)';
-      c.shadowBlur = 24;
-      c.shadowOffsetY = 8;
-      rr(c, ox - pad, oy - pad, fw + pad * 2, fh + pad * 2, 14);
-      c.fillStyle = '#10283c';
-      c.fill();
-      c.restore();
-      rr(c, ox - pad, oy - pad, fw + pad * 2, fh + pad * 2, 14);
-      c.strokeStyle = 'rgba(255,210,63,.55)';
-      c.lineWidth = 2;
-      c.stroke();
-      rr(c, ox - pad + 4, oy - pad + 4, fw + pad * 2 - 8, fh + pad * 2 - 8, 11);
-      c.strokeStyle = 'rgba(255,210,63,.2)';
+      const fw = cs * COLS, fh = cs * ROWS, pad = 8;
+      c.strokeStyle = NOTE.ink;
+      c.lineWidth = 1.5;
+      c.strokeRect(Math.round(ox - pad) + 0.5, Math.round(oy - pad) + 0.5, Math.round(fw + pad * 2), Math.round(fh + pad * 2));
       c.lineWidth = 1;
+      c.beginPath();
+      for (let i = 0; i <= COLS; i++) {
+        const x = Math.round(ox + i * cs) + 0.5;
+        c.moveTo(x, oy - pad);
+        c.lineTo(x, oy - pad - (i % 3 === 0 ? 7 : 4));
+      }
+      for (let j = 0; j <= ROWS; j++) {
+        const y = Math.round(oy + j * cs) + 0.5;
+        c.moveTo(ox - pad, y);
+        c.lineTo(ox - pad - (j % 3 === 0 ? 7 : 4), y);
+      }
       c.stroke();
-      for (const [cx, cy] of [[ox - pad, oy - pad], [ox + fw + pad, oy - pad], [ox - pad, oy + fh + pad], [ox + fw + pad, oy + fh + pad]]) {
-        c.save();
-        c.translate(cx, cy);
-        c.rotate(Math.PI / 4);
-        c.fillStyle = '#FFD23F';
-        c.fillRect(-5, -5, 10, 10);
-        c.restore();
-      }
     }
-    // floor: bevelled stone tiles, a little moss here and there
-    for (let y = 0; y < ROWS; y++)
-      for (let x = 0; x < COLS; x++) {
-        const v = visible(x, y), mem = this.seenCells.has(at(x, y));
-        if (!v && !mem) continue;
-        const x0 = ox + x * cs, y0 = oy + y * cs, hv = hash(x * 31 + y * 17);
-        c.fillStyle = v ? ((x + y) % 2 ? '#2f6f8f' : '#2a6584') : 'rgba(42,101,132,.35)';
-        c.fillRect(x0, y0, cs + 0.5, cs + 0.5);
-        if (!v) continue;
-        c.fillStyle = `rgba(255,255,255,${0.04 + hv * 0.05})`;
-        c.fillRect(x0 + 2, y0 + 2, cs - 4, cs * 0.12);
-        c.fillStyle = 'rgba(0,0,0,.12)';
-        c.fillRect(x0 + 2, y0 + cs * 0.86, cs - 4, cs * 0.12);
-        if (hv > 0.72) {
-          c.fillStyle = 'rgba(61,220,151,.22)';
-          c.beginPath();
-          c.arc(x0 + cs * (0.25 + hash(x + y * 7) * 0.5), y0 + cs * 0.75, cs * 0.08, 0, TAU);
-          c.arc(x0 + cs * (0.3 + hash(x * 3 + y) * 0.4), y0 + cs * 0.8, cs * 0.06, 0, TAU);
-          c.fill();
+    // cells I remember (seen before, out of sight now): a faint pencil hatch
+    if (!nav && !reveal) {
+      c.strokeStyle = rgba(NOTE.ink, 0.1);
+      c.lineWidth = 1;
+      c.beginPath();
+      this.seenCells.forEach((i) => {
+        const x = i % COLS, y = (i / COLS) | 0;
+        if (visible(x, y)) return;
+        const x0 = ox + x * cs, y0 = oy + y * cs;
+        for (let k = 0.25; k < 1; k += 0.25) {
+          c.moveTo(x0 + k * cs, y0 + cs);
+          c.lineTo(x0 + cs, y0 + k * cs);
         }
-      }
-    // walls: one path drawn three times, as a shadow, the stone and its lit top edge
+      });
+      c.stroke();
+    }
+    // walls: navy pen strokes that draw themselves row by row at the start of a round
     const wallPath = (vis: boolean) => {
       c.beginPath();
-      for (let y = 0; y < ROWS; y++)
+      const rows = Math.min(ROWS, Math.ceil(drawK * ROWS + 0.001));
+      for (let y = 0; y < rows; y++)
         for (let x = 0; x < COLS; x++) {
           const v = visible(x, y), mem = this.seenCells.has(at(x, y));
           if (vis ? !v : v || !mem) continue;
-          const cw = m.w[at(x, y)], x0 = ox + x * cs, y0 = oy + y * cs;
+          const cw = m.w[at(x, y)], x0 = ox + x * cs, y0 = oy + y * cs, j = (hash(x * 7 + y * 13) - 0.5) * cs * 0.03;
           if (cw & 1) {
-            c.moveTo(x0, y0);
-            c.lineTo(x0 + cs, y0);
+            c.moveTo(x0, y0 + j);
+            c.lineTo(x0 + cs, y0 - j);
           }
           if (cw & 2) {
-            c.moveTo(x0 + cs, y0);
-            c.lineTo(x0 + cs, y0 + cs);
+            c.moveTo(x0 + cs + j, y0);
+            c.lineTo(x0 + cs - j, y0 + cs);
           }
           if (cw & 4) {
-            c.moveTo(x0, y0 + cs);
-            c.lineTo(x0 + cs, y0 + cs);
+            c.moveTo(x0, y0 + cs - j);
+            c.lineTo(x0 + cs, y0 + cs + j);
           }
           if (cw & 8) {
-            c.moveTo(x0, y0);
-            c.lineTo(x0, y0 + cs);
+            c.moveTo(x0 - j, y0);
+            c.lineTo(x0 + j, y0 + cs);
           }
         }
     };
-    const lw = Math.max(4, cs * 0.12);
+    const lw = Math.max(2.5, cs * 0.075);
     c.lineCap = 'round';
+    c.lineJoin = 'round';
     wallPath(false);
-    c.strokeStyle = 'rgba(189,230,255,.3)';
-    c.lineWidth = lw * 0.7;
+    c.strokeStyle = rgba(NOTE.ink, 0.3);
+    c.lineWidth = lw * 0.8;
     c.stroke();
     wallPath(true);
-    c.save();
-    c.translate(2, 4);
-    c.strokeStyle = 'rgba(0,10,20,.45)';
-    c.lineWidth = lw * 1.2;
-    c.stroke();
-    c.restore();
-    c.strokeStyle = '#8fc6e6';
+    c.strokeStyle = NOTE.ink;
     c.lineWidth = lw;
     c.stroke();
-    c.save();
-    c.translate(-0.8, -1.4);
-    c.strokeStyle = '#e8f7ff';
-    c.lineWidth = lw * 0.35;
-    c.stroke();
-    c.restore();
     // treasure: always on the navigator's map; runners only see it up close
     const [gx, gy] = m.gold;
     if (nav || reveal || Math.abs(gx - s.me.x) + Math.abs(gy - s.me.y) <= 2) {
-      glow(c, X(gx), Y(gy), cs * 1.4, '#FFD23F', 0.7 + Math.sin(t * 4) * 0.2);
-      gem(c, X(gx), Y(gy) + Math.sin(t * 3) * cs * 0.05, cs * 0.3, '#FFD23F', t);
-      if (!s.key && s.ph === 'play') {
-        // a padlock until my team holds a shard
-        const lx = X(gx) + cs * 0.24, ly = Y(gy) + cs * 0.2, k = cs * 0.13;
-        c.strokeStyle = '#fff';
-        c.lineWidth = Math.max(1.5, k * 0.35);
-        c.beginPath();
-        c.arc(lx, ly - k * 0.6, k * 0.6, Math.PI, 0);
-        c.stroke();
-        rr(c, lx - k, ly - k * 0.6, k * 2, k * 1.6, k * 0.3);
-        c.fillStyle = '#fff';
-        c.fill();
-      }
+      const tx = X(gx), ty = Y(gy) + Math.sin(t * 3) * cs * 0.03;
+      ring(c, tx, ty, cs * 0.42, NOTE.yellow, cs * 0.16, t * 0.4);
+      chest(c, tx, ty, cs * 0.3, !s.key && s.ph === 'play');
+      penCircle(c, tx, ty, cs * 0.44, NOTE.ink, 1.5, gx * 3 + gy);
     }
-    // shards: side prizes, glowing through the fog only up close
+    // shards: small pen diamonds, circled in pink highlighter
     m.shards.forEach(([sx, sy], k) => {
       if (s.got & (1 << k)) return;
       if (!(nav || reveal || Math.abs(sx - s.me.x) + Math.abs(sy - s.me.y) <= 2)) return;
-      gem(c, X(sx), Y(sy) + Math.sin(t * 3 + k) * cs * 0.04, cs * 0.2, SHARD_COL, t + k);
+      const x = X(sx), y = Y(sy) + Math.sin(t * 3 + k) * cs * 0.03, r = cs * 0.2;
+      ring(c, x, y, cs * 0.3, NOTE.pink, cs * 0.12, k);
+      c.beginPath();
+      c.moveTo(x, y - r);
+      c.lineTo(x + r * 0.7, y);
+      c.lineTo(x, y + r);
+      c.lineTo(x - r * 0.7, y);
+      c.closePath();
+      c.fillStyle = NOTE.paper;
+      c.fill();
+      c.strokeStyle = NOTE.ink;
+      c.lineWidth = 1.8;
+      c.stroke();
+      c.beginPath();
+      c.moveTo(x - r * 0.7, y);
+      c.lineTo(x + r * 0.7, y);
+      c.moveTo(x, y - r);
+      c.lineTo(x - r * 0.25, y);
+      c.lineTo(x, y + r);
+      c.lineWidth = 1;
+      c.stroke();
     });
-    // starts
+    // starts: a dashed pen square in the team's colour
     s.nav.forEach((_, tm) => {
       const [sx, sy] = m.starts[tm];
       if (!visible(sx, sy)) return;
-      c.strokeStyle = rgba(TEAM_COL[tm], 0.6);
-      c.lineWidth = 3;
-      c.strokeRect(ox + sx * cs + 5, oy + sy * cs + 5, cs - 10, cs - 10);
-    });
-    // arrows glow through the fog
-    for (const a of s.arrows) {
-      const ax = X(a.x), ay = Y(a.y), pulse = 1 + Math.sin(t * 6) * 0.06;
-      glow(c, ax, ay, cs * 0.9, TEAM_COL[s.team], 0.6);
       c.save();
-      c.translate(ax, ay);
-      c.rotate((a.d * Math.PI) / 2);
-      c.scale(pulse, pulse);
-      c.fillStyle = '#fff';
-      c.beginPath();
-      const k = cs * 0.32;
-      c.moveTo(0, -k);
-      c.lineTo(k * 0.85, k * 0.1);
-      c.lineTo(k * 0.32, k * 0.1);
-      c.lineTo(k * 0.32, k);
-      c.lineTo(-k * 0.32, k);
-      c.lineTo(-k * 0.32, k * 0.1);
-      c.lineTo(-k * 0.85, k * 0.1);
-      c.closePath();
-      c.fill();
+      c.setLineDash([4, 4]);
+      c.strokeStyle = TEAM_COL[tm];
+      c.lineWidth = 2;
+      c.strokeRect(ox + sx * cs + 5, oy + sy * cs + 5, cs - 10, cs - 10);
       c.restore();
-    }
+    });
+    // arrows: pen arrows over a yellow highlighter swipe; runners see them on top of the fog
+    const drawArrows = () => {
+      for (const a of s.arrows) {
+        const ax = X(a.x), ay = Y(a.y), k = cs * 0.32 * (1 + Math.sin(t * 6) * 0.04);
+        c.save();
+        c.translate(ax, ay);
+        c.rotate((a.d * Math.PI) / 2);
+        c.globalCompositeOperation = 'multiply';
+        c.fillStyle = NOTE.yellow;
+        c.fillRect(-k * 0.55, -k * 1.05, k * 1.1, k * 2.1);
+        c.globalCompositeOperation = 'source-over';
+        penArrow(c, k, team, Math.max(2.5, cs * 0.07));
+        c.restore();
+      }
+    };
+    if (nav || reveal) drawArrows();
     // runners
     for (const p of s.ps) {
       const dp = this.drawPos(p.id, p.x, p.y, dt);
-      blob(c, X(dp.x), Y(dp.y), cs * 0.28, playerById(ctx, p.id).color, t, { seed: p.id, mouth: 'smile' });
-      c.strokeStyle = TEAM_COL[p.team];
-      c.lineWidth = 3;
-      c.beginPath();
-      c.arc(X(dp.x), Y(dp.y), cs * 0.36, 0, TAU);
-      c.stroke();
-      if (nav || reveal) text(c, playerById(ctx, p.id).name, X(dp.x), Y(dp.y) - cs * 0.48, 10, '#fff', { weight: 600, shadow: true });
+      inkChap(c, X(dp.x), Y(dp.y), cs * 0.26, ink(playerById(ctx, p.id).color), t, p.id);
+      penCircle(c, X(dp.x), Y(dp.y), cs * 0.36, TEAM_COL[p.team], 2.5, p.id);
+      if (nav || reveal) {
+        const nm = playerById(ctx, p.id).name.toUpperCase(), ny = Y(dp.y) - cs * 0.56;
+        c.font = `700 11px ${HEAD}`;
+        const nw = c.measureText(nm).width + 6;
+        c.fillStyle = NOTE.paper;
+        c.fillRect(X(dp.x) - nw / 2, ny - 7, nw, 14);
+        say(c, nm, X(dp.x), ny, 11, NOTE.ink);
+      }
     }
     if (!nav) {
       const dp = this.drawPos(ctx.me, s.me.x, s.me.y, dt), hop = clamp(1 - (t - this.lastStep) / 0.15, 0, 1);
-      glow(c, X(dp.x), Y(dp.y), cs * 0.9, TEAM_COL[s.team], 0.4);
-      blob(c, X(dp.x), Y(dp.y) - hop * cs * 0.08, cs * 0.3, playerById(ctx, ctx.me).color, t, { seed: 0, mouth: 'smile', squash: hop * 0.1 });
+      ring(c, X(dp.x), Y(dp.y), cs * 0.36, NOTE.yellow, cs * 0.14, 0);
+      inkChap(c, X(dp.x), Y(dp.y) - hop * cs * 0.08, cs * 0.28, ink(playerById(ctx, ctx.me).color), t, 0, hop * 0.1);
+      penCircle(c, X(dp.x), Y(dp.y), cs * 0.4, team, 2.5, 3);
     }
-    // fog edge for runners
+    // fog for runners: paper laid over the page, pencil-hatched, with a torn round window around me
     if (!nav && !reveal) {
-      const fx = X(this.cam.x), fy = Y(this.cam.y), g = c.createRadialGradient(fx, fy, cs * 1.1, fx, fy, cs * 2.6);
-      g.addColorStop(0, 'rgba(11,22,38,0)');
-      g.addColorStop(1, 'rgba(11,22,38,.92)');
-      c.fillStyle = g;
-      c.fillRect(0, 0, w, h);
+      const fx = X(this.cam.x), fy = Y(this.cam.y), R = cs * 1.62;
+      // the fog sheet never moves on screen (the camera keeps me centred), so it is drawn once and cached
+      const key = `${w}|${h}|${Math.round(R)}|${Math.round(fx)}|${Math.round(fy)}`;
+      if (key !== this.fogKey) {
+        this.fogKey = key;
+        this.fog = null;
+        if (typeof document !== 'undefined') {
+          const cv = document.createElement('canvas'), dpr = Math.min(3, globalThis.devicePixelRatio || 1);
+          cv.width = Math.ceil(w * dpr);
+          cv.height = Math.ceil(h * dpr);
+          const g = cv.getContext('2d');
+          if (g) {
+            g.scale(dpr, dpr);
+            fogSheet(g as unknown as C2D, w, h, fx, fy, R);
+            this.fog = cv;
+          }
+        }
+      }
+      if (this.fog) c.drawImage(this.fog, 0, 0, w, h);
+      else fogSheet(c, w, h, fx, fy, R);
+      penCircle(c, fx, fy, R, rgba(NOTE.ink, 0.45), 1.2, 9);
+      drawArrows();
       if (s.hint) {
-        // last seconds: the treasure calls out, a golden pointer shows its way (as the crow flies)
+        // last seconds: the treasure calls out, a pointer shows its way (as the crow flies)
         // points at the treasure, or while locked at the nearest shard still out there
         let tx = gx, ty = gy;
         if (!s.key) {
@@ -600,45 +607,83 @@ class WhisperView implements View {
             if (!(s.got & (1 << k)) && dd < bd) [bd, tx, ty] = [dd, sx, sy];
           });
         }
-        const a = Math.atan2(ty - this.cam.y, tx - this.cam.x), R = cs * 1.35, px = fx + Math.cos(a) * R, py = fy + Math.sin(a) * R;
-        glow(c, px, py, cs * 0.7, '#FFD23F', 0.6 + 0.3 * Math.sin(t * 8));
+        const a = Math.atan2(ty - this.cam.y, tx - this.cam.x), RR = cs * 1.35 + Math.sin(t * 8) * cs * 0.04, px = fx + Math.cos(a) * RR, py = fy + Math.sin(a) * RR;
         c.save();
         c.translate(px, py);
         c.rotate(a + Math.PI / 2);
-        c.fillStyle = '#FFD23F';
         c.beginPath();
-        c.moveTo(0, -cs * 0.22);
-        c.lineTo(cs * 0.16, cs * 0.12);
-        c.lineTo(-cs * 0.16, cs * 0.12);
+        c.moveTo(0, -cs * 0.24);
+        c.lineTo(cs * 0.17, cs * 0.12);
+        c.lineTo(-cs * 0.17, cs * 0.12);
         c.closePath();
+        c.fillStyle = NOTE.yellow;
         c.fill();
+        c.strokeStyle = NOTE.ink;
+        c.lineWidth = 2;
+        c.stroke();
         c.restore();
       }
     }
     c.restore();
-    if (s.hint && s.ph === 'play' && !nav) text(c, s.key ? 'The treasure calls! Follow the gold pointer' : 'Hurry! The pointer shows a shard', w / 2, 108, 12, '#FFD23F', { weight: 700, shadow: true, max: w - 20 });
+    if (s.hint && s.ph === 'play' && !nav) note(c, s.key ? 'The treasure calls! Follow the pointer' : 'Hurry! The pointer shows a shard', w / 2, 108, 13, NOTE.ink, NOTE.yellow, 'center', w - 20);
 
-    // HUD
-    if (s.ph === 'play') timeBar(c, w, (s.ends - now) / ROUND_MS, TEAM_COL[s.team]);
-    rr(c, 12, 22, w - 24, 64, 16);
-    c.fillStyle = 'rgba(5,15,30,.6)';
-    c.fill();
-    text(c, `Team ${TEAM_NAME[s.team]}${s.na > ARROWS ? ' · shards x2' : ''}`, 26, 42, 18, TEAM_COL[s.team], { align: 'left', weight: 700, max: w - 150 });
-    text(c, !s.key ? (s.need > 1 ? `Chest locked: grab ${s.need} shards` : 'Chest locked: grab a shard first') : nav ? 'Chest open! Guide them to the treasure' : 'Chest open! Follow arrows to the treasure', 26, 66, 12, s.key ? '#3DDC97' : 'rgba(255,255,255,.8)', { align: 'left', max: w - 130 });
-    text(c, s.fin ? 'Final round x2' : `Round ${s.round + 1} of ${s.rounds}`, w - 26, 42, 12, s.fin ? '#FFD23F' : 'rgba(255,255,255,.6)', { align: 'right', weight: s.fin ? 700 : 400 });
-    text(c, `${s.wins[0]} : ${s.wins[1]}`, w - 26, 66, 16, '#fff', { align: 'right', weight: 700 });
+    // HUD: written on the page, top of the sheet ruled off with one pen line
+    if (s.ph === 'play') {
+      // time: a measuring line along the top, highlighter fills what is left
+      const k = clamp((s.ends - now) / ROUND_MS, 0, 1);
+      c.globalCompositeOperation = 'multiply';
+      c.fillStyle = k < 0.15 && Math.floor(t * 5) % 2 ? NOTE.pink : NOTE.yellow;
+      c.fillRect(0, 2, w * k, 8);
+      c.globalCompositeOperation = 'source-over';
+      c.strokeStyle = NOTE.ink;
+      c.lineWidth = 1;
+      c.beginPath();
+      c.moveTo(0, 10.5);
+      c.lineTo(w, 10.5);
+      for (let i = 0; i <= 45; i++) {
+        const x = Math.round((i / 45) * w) + 0.5;
+        c.moveTo(x, 10.5);
+        c.lineTo(x, i % 5 === 0 ? 4 : 7);
+      }
+      c.stroke();
+    }
+    c.fillStyle = rgba(NOTE.paper, 0.92);
+    c.fillRect(12, 22, w - 24, 64);
+    c.strokeStyle = NOTE.ink;
+    c.lineWidth = 1.5;
+    c.beginPath();
+    c.moveTo(12, 86.5);
+    c.lineTo(w - 12, 86.5);
+    c.stroke();
+    const tn = `Team ${TEAM_NAME[s.team]}${s.na > ARROWS ? ' · shards x2' : ''}`;
+    say(c, tn, 22, 42, 22, team, { align: 'left' });
+    c.font = `700 22px ${HEAD}`;
+    c.fillStyle = team;
+    c.fillRect(22, 54, Math.min(w - 170, c.measureText(tn.toUpperCase()).width), 2);
+    note(c, !s.key ? (s.need > 1 ? `Chest locked: grab ${s.need} shards` : 'Chest locked: grab a shard first') : nav ? 'Chest open! Guide them to the treasure' : 'Chest open! Follow arrows to the treasure', 22, 72, 12, NOTE.ink, s.key ? NOTE.green : '', 'left', w - 130);
+    note(c, s.fin ? 'Final round x2' : `Round ${s.round + 1} of ${s.rounds}`, w - 22, 40, 12, NOTE.ink, s.fin ? NOTE.yellow : '', 'right');
+    say(c, `${s.wins[0]} : ${s.wins[1]}`, w - 22, 68, 22, NOTE.ink, { align: 'right' });
     if (nav) {
-      // compass rose in the space under the map, and the arrows still in hand
+      // compass rose drawn in pen under the map, and the arrows still in hand
       const bottom = this.grid.oy + this.grid.cs * ROWS + 16, room = h - 120 - bottom;
       if (room > 70) {
         const cx = w / 2, cy = bottom + room / 2, R = Math.min(room * 0.42, 60);
         c.save();
         c.translate(cx, cy);
         c.rotate(Math.sin(t * 0.6) * 0.06);
-        c.strokeStyle = 'rgba(255,210,63,.35)';
+        c.strokeStyle = NOTE.ink;
         c.lineWidth = 1.5;
         c.beginPath();
         c.arc(0, 0, R, 0, TAU);
+        c.stroke();
+        c.lineWidth = 1;
+        c.beginPath();
+        c.arc(0, 0, R * 0.82, 0, TAU);
+        for (let k = 0; k < 32; k++) {
+          const a = (k / 32) * TAU;
+          c.moveTo(Math.cos(a) * R * 0.82, Math.sin(a) * R * 0.82);
+          c.lineTo(Math.cos(a) * R * (k % 4 === 0 ? 0.7 : 0.76), Math.sin(a) * R * (k % 4 === 0 ? 0.7 : 0.76));
+        }
         c.stroke();
         for (let k = 0; k < 8; k++) {
           const a = (k / 8) * TAU - Math.PI / 2, long = k % 2 === 0, rad = long ? R * 0.95 : R * 0.55;
@@ -647,55 +692,61 @@ class WhisperView implements View {
           c.lineTo(Math.cos(a + 0.35) * R * 0.18, Math.sin(a + 0.35) * R * 0.18);
           c.lineTo(Math.cos(a - 0.35) * R * 0.18, Math.sin(a - 0.35) * R * 0.18);
           c.closePath();
-          c.fillStyle = k === 0 ? '#FFD23F' : long ? 'rgba(232,247,255,.75)' : 'rgba(232,247,255,.35)';
+          c.fillStyle = k === 0 ? NOTE.pen : long ? NOTE.paper : rgba(NOTE.ink, 0.15);
           c.fill();
+          c.lineWidth = long ? 1.5 : 1;
+          c.strokeStyle = NOTE.ink;
+          c.stroke();
         }
         c.restore();
-        text(c, 'N', cx, cy - R - 10, 13, '#FFD23F', { weight: 700 });
+        say(c, 'N', cx, cy - R - 11, 15, NOTE.ink);
       }
       for (let k = 0; k < s.na; k++) {
         const used = k < s.arrows.length, x = w / 2 + (k - (s.na - 1) / 2) * 40, y = h - 104;
         c.save();
         c.translate(x, y);
-        if (!used) glow(c, 0, 0, 22, TEAM_COL[s.team], 0.5);
-        c.fillStyle = used ? 'rgba(255,255,255,.15)' : '#fff';
-        c.beginPath();
-        c.moveTo(0, -13);
-        c.lineTo(11, 1);
-        c.lineTo(4, 1);
-        c.lineTo(4, 12);
-        c.lineTo(-4, 12);
-        c.lineTo(-4, 1);
-        c.lineTo(-11, 1);
-        c.closePath();
-        c.fill();
+        if (!used) {
+          c.globalCompositeOperation = 'multiply';
+          c.fillStyle = NOTE.yellow;
+          c.fillRect(-10, -15, 20, 30);
+          c.globalCompositeOperation = 'source-over';
+        }
+        penArrow(c, 13, used ? rgba(NOTE.ink, 0.25) : team, 2.5);
+        if (used) {
+          // spent: struck through in pen
+          c.strokeStyle = rgba(NOTE.ink, 0.6);
+          c.lineWidth = 1.5;
+          c.beginPath();
+          c.moveTo(-12, 10);
+          c.lineTo(12, -10);
+          c.stroke();
+        }
         c.restore();
       }
-      text(c, `${s.na - s.arrows.length} arrows left. Tap a square, tap again to turn`, w / 2, h - 74, 12, 'rgba(255,255,255,.75)', { max: w - 20 });
-      text(c, 'No talking! Arrows only', w / 2, h - 50, 15, '#FFD23F', { weight: 700 });
+      note(c, `${s.na - s.arrows.length} arrows left. Tap a square, tap again to turn`, w / 2, h - 74, 12, NOTE.ink, '', 'center', w - 20);
+      note(c, 'No talking! Arrows only', w / 2, h - 50, 16, NOTE.ink, NOTE.pink, 'center');
     } else if (s.ph === 'play') {
       for (const b of this.pad()) {
         const ok = open(m.w, s.me.x, s.me.y, b.d);
-        c.fillStyle = ok ? rgba(TEAM_COL[s.team], 0.85) : 'rgba(255,255,255,.08)';
         c.beginPath();
         c.arc(b.x, b.y, 28, 0, TAU);
+        c.fillStyle = NOTE.paper;
         c.fill();
+        c.save();
+        if (!ok) c.setLineDash([3, 4]);
+        c.strokeStyle = ok ? team : rgba(NOTE.ink, 0.3);
+        c.lineWidth = ok ? 2.5 : 1.5;
+        c.stroke();
+        c.restore();
         c.save();
         c.translate(b.x, b.y);
         c.rotate((b.d * Math.PI) / 2);
-        c.fillStyle = ok ? '#fff' : 'rgba(255,255,255,.25)';
-        c.beginPath();
-        c.moveTo(0, -11);
-        c.lineTo(10, 6);
-        c.lineTo(-10, 6);
-        c.closePath();
-        c.fill();
+        penArrow(c, 13, ok ? NOTE.ink : rgba(NOTE.ink, 0.25), 2.5);
         c.restore();
       }
-      text(c, 'or swipe', this.w / 2, this.h - 112, 11, 'rgba(255,255,255,.5)');
+      say(c, 'or swipe', this.w / 2, this.h - 112, 11, rgba(NOTE.ink, 0.6), { caps: false });
     }
-    vignette(c, w, h, 0.4);
-    banner(c, w, h * 0.45, this.bannerText, (t - this.bannerAt) / 1.6, '#fff', 30);
+    penBanner(c, w, h * 0.45, this.bannerText, t - this.bannerAt, 1.6, 30);
   }
 
   private drawPos(id: number, x: number, y: number, dt: number) {
@@ -723,3 +774,203 @@ export const whisperMap: GameDef = {
   host: () => new WhisperHost(),
   view: () => new WhisperView(),
 };
+
+// ---- Notebook drawing helpers (local to Whisper Map) ----
+
+/** A highlighter ring (multiply), slightly uneven like a hand swipe. */
+function ring(c: C2D, x: number, y: number, r: number, col: string, wdt: number, seed: number): void {
+  c.save();
+  c.globalCompositeOperation = 'multiply';
+  c.strokeStyle = col;
+  c.lineWidth = wdt;
+  c.lineCap = 'round';
+  c.beginPath();
+  c.ellipse(x, y, r * 1.06, r * 0.94, 0.3 + seed, 0, TAU);
+  c.stroke();
+  c.restore();
+}
+
+/** A hand-drawn pen circle: one loop that overshoots its start a little. */
+function penCircle(c: C2D, x: number, y: number, r: number, col: string, lw: number, seed: number): void {
+  const a0 = hash(seed * 11) * TAU;
+  c.strokeStyle = col;
+  c.lineWidth = lw;
+  c.lineCap = 'round';
+  c.beginPath();
+  for (let i = 0; i <= 28; i++) {
+    const a = a0 + (i / 26) * TAU, k = 1 + (i / 28) * 0.07 + Math.sin(a * 3 + seed) * 0.015;
+    const px = x + Math.cos(a) * r * k, py = y + Math.sin(a) * r * k * 0.96;
+    i ? c.lineTo(px, py) : c.moveTo(px, py);
+  }
+  c.stroke();
+}
+
+/** A pen arrow pointing up (rotate the canvas to aim it): a shaft and an open head. */
+function penArrow(c: C2D, k: number, col: string, lw: number): void {
+  c.strokeStyle = col;
+  c.lineWidth = lw;
+  c.lineCap = 'round';
+  c.lineJoin = 'round';
+  c.beginPath();
+  c.moveTo(0, k);
+  c.lineTo(0, -k * 0.9);
+  c.moveTo(-k * 0.6, -k * 0.3);
+  c.lineTo(0, -k * 0.95);
+  c.lineTo(k * 0.6, -k * 0.3);
+  c.stroke();
+}
+
+/** The treasure chest in pen line, with a padlock while it is locked. */
+function chest(c: C2D, x: number, y: number, r: number, locked: boolean): void {
+  const w = r * 1.7, h = r * 1.2, x0 = x - w / 2, y0 = y - h * 0.35;
+  c.lineJoin = 'round';
+  c.fillStyle = NOTE.paper;
+  c.strokeStyle = NOTE.ink;
+  c.lineWidth = Math.max(1.5, r * 0.1);
+  c.beginPath();
+  c.moveTo(x0, y0);
+  c.quadraticCurveTo(x, y0 - h * 0.7, x0 + w, y0);
+  c.lineTo(x0 + w, y0 + h);
+  c.lineTo(x0, y0 + h);
+  c.closePath();
+  c.fill();
+  c.stroke();
+  c.beginPath();
+  c.moveTo(x0, y0 + h * 0.18);
+  c.lineTo(x0 + w, y0 + h * 0.18);
+  c.moveTo(x0 + w * 0.22, y0 - h * 0.3);
+  c.lineTo(x0 + w * 0.22, y0 + h);
+  c.moveTo(x0 + w * 0.78, y0 - h * 0.3);
+  c.lineTo(x0 + w * 0.78, y0 + h);
+  c.stroke();
+  if (locked) {
+    const lx = x, ly = y0 + h * 0.5, k = r * 0.32;
+    c.beginPath();
+    c.arc(lx, ly - k * 0.5, k * 0.6, Math.PI, 0);
+    c.stroke();
+    c.beginPath();
+    c.rect(lx - k, ly - k * 0.5, k * 2, k * 1.5);
+    c.fillStyle = NOTE.ink;
+    c.fill();
+  } else {
+    c.fillStyle = NOTE.ink;
+    c.fillRect(x - r * 0.1, y0 + h * 0.3, r * 0.2, r * 0.25);
+  }
+}
+
+/** A player drawn in pen: flat ink-coloured disc, navy outline, dot eyes. No shadow. */
+function inkChap(c: C2D, x: number, y: number, r: number, col: string, t: number, seed: number, squash = 0): void {
+  c.save();
+  c.translate(x, y);
+  c.scale(1 + squash, 1 - squash);
+  c.beginPath();
+  c.arc(0, 0, r, 0, TAU);
+  c.fillStyle = col;
+  c.fill();
+  c.strokeStyle = NOTE.ink;
+  c.lineWidth = Math.max(1.5, r * 0.12);
+  c.stroke();
+  const blink = Math.sin(t * 1.7 + seed * 2.3) > 0.985;
+  c.fillStyle = NOTE.ink;
+  for (const sx of [-1, 1]) {
+    c.beginPath();
+    c.ellipse(sx * r * 0.32, -r * 0.1, r * 0.1, blink ? r * 0.03 : r * 0.15, 0, 0, TAU);
+    c.fill();
+  }
+  c.restore();
+}
+
+/** A line of condensed capitals with an optional highlighter swipe behind it. */
+function note(c: C2D, s: string, x: number, y: number, size: number, col: string, hl: string, align: CanvasTextAlign, max?: number): void {
+  c.font = `700 ${size}px ${HEAD}`;
+  const t = s.toUpperCase();
+  let tw = c.measureText(t).width;
+  if (max && tw > max) {
+    size = Math.max(8, Math.floor((size * max) / tw));
+    c.font = `700 ${size}px ${HEAD}`;
+    tw = c.measureText(t).width;
+  }
+  const x0 = align === 'left' ? x : align === 'right' ? x - tw : x - tw / 2;
+  if (hl) {
+    c.save();
+    c.globalCompositeOperation = 'multiply';
+    c.fillStyle = hl;
+    c.beginPath();
+    c.moveTo(x0 - 4, y - size * 0.5);
+    c.lineTo(x0 + tw + 4, y - size * 0.62);
+    c.lineTo(x0 + tw + 4, y + size * 0.5);
+    c.lineTo(x0 - 4, y + size * 0.62);
+    c.closePath();
+    c.fill();
+    c.restore();
+  }
+  c.textAlign = 'left';
+  c.textBaseline = 'middle';
+  c.fillStyle = col;
+  c.fillText(t, x0, y);
+}
+
+/** Big moments: written on left to right in pen, then a highlighter sweeps behind it. */
+function penBanner(c: C2D, w: number, y: number, s: string, age: number, life: number, size: number): void {
+  if (!s || age < 0 || age > life) return;
+  c.font = `700 ${size}px ${HEAD}`;
+  const t = s.toUpperCase();
+  let tw = c.measureText(t).width;
+  if (tw > w - 40) {
+    size *= (w - 40) / tw;
+    c.font = `700 ${size}px ${HEAD}`;
+    tw = c.measureText(t).width;
+  }
+  const write = clamp(age / 0.35, 0, 1), sweep = clamp((age - 0.25) / 0.25, 0, 1), out = clamp((age - life + 0.3) / 0.3, 0, 1);
+  const x0 = w / 2 - tw / 2, bh = size * 1.7;
+  c.save();
+  c.globalAlpha = 1 - out;
+  c.fillStyle = NOTE.paper;
+  c.fillRect(x0 - 18, y - bh / 2, tw + 36, bh);
+  c.strokeStyle = NOTE.ink;
+  c.lineWidth = 1.5;
+  c.strokeRect(x0 - 18, y - bh / 2, tw + 36, bh);
+  c.globalCompositeOperation = 'multiply';
+  c.fillStyle = NOTE.yellow;
+  const e = 1 - Math.pow(1 - sweep, 3);
+  c.beginPath();
+  c.moveTo(x0 - 6, y - size * 0.42);
+  c.lineTo(x0 - 6 + (tw + 12) * e, y - size * 0.55);
+  c.lineTo(x0 - 6 + (tw + 12) * e, y + size * 0.45);
+  c.lineTo(x0 - 6, y + size * 0.55);
+  c.closePath();
+  c.fill();
+  c.globalCompositeOperation = 'source-over';
+  c.beginPath();
+  c.rect(x0 - 2, y - size, (tw + 4) * write, size * 2);
+  c.clip();
+  c.textAlign = 'left';
+  c.textBaseline = 'middle';
+  c.fillStyle = NOTE.ink;
+  c.fillText(t, x0, y + 1);
+  c.restore();
+}
+
+/** Fog for runners: paper laid over the page, pencil-hatched, with a torn round window around me. */
+function fogSheet(c: C2D, w: number, h: number, fx: number, fy: number, R: number): void {
+  c.save();
+  c.beginPath();
+  c.rect(0, 0, w, h);
+  for (let i = 0; i <= 40; i++) {
+    const a = (-i / 40) * TAU, r2 = R * (1 + (hash(i * 5) - 0.5) * 0.06);
+    i ? c.lineTo(fx + Math.cos(a) * r2, fy + Math.sin(a) * r2) : c.moveTo(fx + Math.cos(a) * r2, fy + Math.sin(a) * r2);
+  }
+  c.closePath();
+  c.fillStyle = rgba(NOTE.paper, 0.9);
+  c.fill('evenodd');
+  c.clip('evenodd');
+  c.strokeStyle = rgba(NOTE.ink, 0.13);
+  c.lineWidth = 1;
+  c.beginPath();
+  for (let d = -h; d < w; d += 9) {
+    c.moveTo(d, h);
+    c.lineTo(d + h, 0);
+  }
+  c.stroke();
+  c.restore();
+}

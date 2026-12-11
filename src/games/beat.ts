@@ -1,9 +1,10 @@
-// Beat Thieves: a neon dance floor. Move one tile per beat, on the beat, to paint tiles your colour.
+// Beat Thieves: a risograph-printed dance floor (Print theme). Move one tile per beat, on the beat, to paint tiles your colour.
 // Miss the beat (or skip two) and your streak drops. A streak of 8 gives a wide brush that paints three tiles.
 // Land on a rival on the beat to steal half their streak and repaint their tile. The last 24 beats are Fever:
 // faster, everyone paints wide, and a steal takes the whole streak.
 
-import { TAU, bg, blob, clamp, glow, mix, rgba, rr, shade, text, vignette, type C2D } from '../render/draw.ts';
+import { TAU, clamp, mix, rr, type C2D } from '../render/draw.ts';
+import { PRINT, ROUND, circlePath, halftone, ink, paper, riso, say } from '../render/theme.ts';
 import { rankByScore, type GameDef, type HostApi, type HostGame, type View, type ViewCtx, tieLine } from './api.ts';
 import { banner, playerById, pointer, scoreRow } from './kit.ts';
 
@@ -187,6 +188,72 @@ class BeatHost implements HostGame {
   }
 }
 
+/** A flat riso cut-out dancer: ink disc, halftone shade on one side, slipped outline plate, round eyes. */
+function risoDancer(c: C2D, x: number, y: number, r: number, col: string, t: number, seed: number, squash: number, open: boolean): void {
+  c.save();
+  c.translate(x, y);
+  c.scale(1 + squash, 1 - squash);
+  // the slipped key plate: the outline prints a few px off the colour
+  circlePath(c, 0, 0, r);
+  c.fillStyle = col;
+  c.fill();
+  c.save();
+  c.clip();
+  const p = halftone(c, PRINT.ink, 5, 0.3);
+  if (p) {
+    c.globalCompositeOperation = 'multiply';
+    c.fillStyle = p;
+    c.beginPath();
+    c.arc(r * 0.55, r * 0.6, r * 1.05, 0, TAU);
+    c.fill();
+  }
+  c.restore();
+  circlePath(c, r * 0.07, r * 0.05, r);
+  c.lineWidth = Math.max(2, r * 0.11);
+  c.strokeStyle = PRINT.ink;
+  c.stroke();
+  const blink = Math.sin(t * 1.7 + seed * 3.1) > 0.985;
+  for (const s of [-1, 1]) {
+    const ex = s * r * 0.3, ey = -r * 0.1;
+    c.fillStyle = PRINT.paper;
+    c.beginPath();
+    c.ellipse(ex, ey, r * 0.19, blink ? r * 0.04 : r * 0.24, 0, 0, TAU);
+    c.fill();
+    if (!blink) {
+      c.fillStyle = PRINT.ink;
+      c.beginPath();
+      c.arc(ex, ey + r * 0.05, r * 0.1, 0, TAU);
+      c.fill();
+    }
+  }
+  c.strokeStyle = PRINT.ink;
+  c.lineWidth = Math.max(1.5, r * 0.08);
+  c.beginPath();
+  if (open) c.ellipse(0, r * 0.4, r * 0.13, r * 0.11, 0, 0, TAU);
+  else c.arc(0, r * 0.28, r * 0.2, 0.2 * Math.PI, 0.8 * Math.PI);
+  c.stroke();
+  c.restore();
+}
+
+/** A stamped ring: lands big and thick, settles to size and thins out; pink copy slipped behind the key ink. */
+function stampRing(c: C2D, x: number, y: number, r: number, k: number, col: string, width: number): void {
+  if (k >= 1) return;
+  const land = Math.min(1, k / 0.22), over = 1 + 0.28 * Math.pow(1 - land, 3) - 0.05 * Math.sin(land * Math.PI);
+  const lw = width * (1 - k * 0.85);
+  c.save();
+  c.globalCompositeOperation = 'multiply';
+  c.lineWidth = lw;
+  c.strokeStyle = PRINT.pink;
+  c.beginPath();
+  c.arc(x + 3, y + 2, r * over, 0, TAU);
+  c.stroke();
+  c.strokeStyle = col;
+  c.beginPath();
+  c.arc(x, y, r * over, 0, TAU);
+  c.stroke();
+  c.restore();
+}
+
 class BeatView implements View {
   private ctx!: ViewCtx;
   private s: Snap | null = null;
@@ -199,9 +266,14 @@ class BeatView implements View {
   private tapFeedback: { at: number; ok: boolean } | null = null;
   private bannerAt = -9;
   private bannerText = '';
+  private posterAt = -9;
+  private posterText = '';
+  private posterBoth = false;
   private geo = { x0: 0, y0: 0, cell: 0, w: 0, h: 0, pad: 0 };
   private swipe: [number, number, number] | null = null;
   private lastSentBeat = -1;
+  private floor: HTMLCanvasElement | null = null;
+  private floorKey = '';
 
   mount(canvas: HTMLCanvasElement, ctx: ViewCtx): void {
     this.ctx = ctx;
@@ -243,10 +315,14 @@ class BeatView implements View {
 
   snap(d: unknown): void {
     if (!this.s) {
-      this.bannerText = 'Move on the beat!';
+      this.bannerText = 'move on the beat!';
       this.bannerAt = this.t;
     }
     this.s = d as Snap;
+  }
+
+  private col(id: number): string {
+    return ink(playerById(this.ctx, id).color);
   }
 
   ev(d: unknown): void {
@@ -265,48 +341,129 @@ class BeatView implements View {
       }
       if (e.id === this.ctx.me) {
         const [x, y] = xy(e.at);
-        this.ctx.fx.burst(x, y, playerById(this.ctx, e.id).color, 8, 120);
+        this.ctx.fx.burst(x, y, this.col(e.id), 8, 120);
       }
     } else if (e.e === 'steal') {
       const [x, y] = xy(e.to);
-      this.ctx.fx.ringAt(x, y, '#ffffff', 60);
-      this.ctx.fx.float(`+${e.take}`, x, y - 20, playerById(this.ctx, e.id).color);
+      this.ctx.fx.ringAt(x, y, PRINT.ink, 60);
+      this.ctx.fx.float(`+${e.take}`, x, y - 20, this.col(e.id));
       if (e.id === this.ctx.me || e.from === this.ctx.me) {
         this.ctx.sound.hit();
         this.ctx.fx.shake(6);
-        this.bannerText = e.id === this.ctx.me ? `Stole ×${e.take}!` : `Robbed of ×${e.take}!`;
+        this.bannerText = e.id === this.ctx.me ? `stole ×${e.take}!` : `robbed of ×${e.take}!`;
         this.bannerAt = this.t;
       }
     } else if (e.e === 'block') {
       this.hopAt.set(e.id, this.t);
       if (e.id === this.ctx.me) {
-        this.bannerText = 'Blocked: bigger streak wins';
+        this.bannerText = 'blocked: bigger streak wins';
         this.bannerAt = this.t;
         this.ctx.fx.shake(3);
       }
     } else if (e.e === 'miss' && e.id === this.ctx.me) {
-      this.bannerText = 'Streak lost';
+      this.bannerText = 'streak lost';
       this.bannerAt = this.t;
     } else if (e.e === 'fever') {
-      this.bannerText = 'FEVER! Everyone paints wide';
-      this.bannerAt = this.t;
-      this.ctx.fx.flash('#FFD23F', 0.45);
+      this.posterText = 'fever!';
+      this.posterBoth = true;
+      this.posterAt = this.t;
+      this.bannerText = 'everyone paints wide';
+      this.bannerAt = this.t + 0.7;
       this.ctx.fx.shake(8);
       this.ctx.sound.win();
     } else if (e.e === 'faster') {
-      this.bannerText = 'Faster!';
-      this.bannerAt = this.t;
-      this.ctx.fx.flash('#F15BB5', 0.3);
+      this.posterText = 'faster!';
+      this.posterBoth = false;
+      this.posterAt = this.t;
     }
+  }
+
+  /** The printed floor, redrawn only when a tile changes hands: riso tiles that bleed and overprint where colours meet. */
+  private paintFloor(s: Snap, cell: number): HTMLCanvasElement | null {
+    const n = s.n, key = `${cell}:${s.tiles.join(',')}`;
+    if (key === this.floorKey) return this.floor;
+    if (typeof document === 'undefined') return null;
+    const m = 12, gw = cell * n, d = 2;
+    const cv = this.floor ?? document.createElement('canvas');
+    cv.width = Math.round((gw + m * 2) * d);
+    cv.height = Math.round((gw + m * 2) * d);
+    const c = cv.getContext('2d') as unknown as C2D | null;
+    if (!c) return null;
+    c.setTransform(d, 0, 0, d, 0, 0);
+    c.clearRect(0, 0, gw + m * 2, gw + m * 2);
+    c.translate(m, m);
+    // the floor's printed bed: cream, a faint blue halftone on every other tile
+    const dots = halftone(c, PRINT.blue, 6, 0.16);
+    for (let i = 0; i < n * n; i++) {
+      const x = (i % n) * cell, y = ((i / n) | 0) * cell;
+      c.fillStyle = PRINT.paper;
+      c.fillRect(x, y, cell, cell);
+      if (dots && (i + ((i / n) | 0)) % 2 === 0 && s.tiles[i] < 0) {
+        c.fillStyle = dots;
+        c.fillRect(x + 3, y + 3, cell - 6, cell - 6);
+      }
+    }
+    // owned tiles: flat ink, multiplied; each bleeds a little toward a rival's tile so the seam overprints
+    const b = Math.max(3, cell * 0.08);
+    c.save();
+    c.globalCompositeOperation = 'multiply';
+    for (let i = 0; i < n * n; i++) {
+      const o = s.tiles[i];
+      if (o < 0) continue;
+      const tx = i % n, ty = (i / n) | 0, x = tx * cell, y = ty * cell;
+      const other = (ax: number, ay: number) => ax >= 0 && ay >= 0 && ax < n && ay < n && s.tiles[ay * n + ax] >= 0 && s.tiles[ay * n + ax] !== o;
+      const l = other(tx - 1, ty) ? b : 0, r = other(tx + 1, ty) ? b : 0, u = other(tx, ty - 1) ? b : 0, dn = other(tx, ty + 1) ? b : 0;
+      const col = this.col(o);
+      c.fillStyle = col;
+      c.fillRect(x + 1 - l, y + 1 - u, cell - 2 + l + r, cell - 2 + u + dn);
+      // halftone shade in the lower corner, its plate slipped a touch
+      const p = halftone(c, PRINT.ink, 5, 0.22);
+      if (p) {
+        c.fillStyle = p;
+        c.beginPath();
+        c.moveTo(x + cell + 1, y + cell * 0.45 + 2);
+        c.lineTo(x + cell + 1, y + cell + 1);
+        c.lineTo(x + cell * 0.45 + 2, y + cell + 1);
+        c.closePath();
+        c.fill();
+      }
+    }
+    c.restore();
+    // a printed key line round each tile and a heavy frame with its pink copy slipped
+    c.strokeStyle = PRINT.ink;
+    c.lineWidth = 1;
+    c.globalAlpha = 0.25;
+    c.beginPath();
+    for (let k = 1; k < n; k++) {
+      c.moveTo(k * cell + 0.5, 0);
+      c.lineTo(k * cell + 0.5, gw);
+      c.moveTo(0, k * cell + 0.5);
+      c.lineTo(gw, k * cell + 0.5);
+    }
+    c.stroke();
+    c.globalAlpha = 1;
+    c.save();
+    c.globalCompositeOperation = 'multiply';
+    c.lineWidth = 4;
+    c.strokeStyle = PRINT.pink;
+    c.strokeRect(-2 + 5, -2 + 4, gw + 4, gw + 4);
+    c.restore();
+    c.lineWidth = 4;
+    c.strokeStyle = PRINT.ink;
+    c.strokeRect(-2, -2, gw + 4, gw + 4);
+    this.floor = cv;
+    this.floorKey = key;
+    return cv;
   }
 
   frame(c: C2D, w: number, h: number, t: number, dt: number): void {
     this.t = t;
     const ctx = this.ctx, s = this.s;
     const now = ctx.clock();
-    const ph = s ? (((now - s.start) / s.period) % 1 + 1) % 1 : 0, pulse = s && now >= s.start - 50 ? Math.pow(1 - ph, 3) : 0;
+    const beatF = s ? (now - s.start) / s.period : 0, ph = ((beatF % 1) + 1) % 1, on = !!s && now >= s.start - 50;
+    const pulse = on ? Math.pow(1 - ph, 3) : 0;
     const fever = !!s && s.beat + 1 >= s.fever;
-    bg(c, w, h, shade(fever ? '#8a1a4a' : '#5a1a7a', pulse * (fever ? 0.3 : 0.15)), fever ? '#3a0a2a' : '#200a3a', '#07021a');
+    paper(c, w, h, PRINT.paper);
     if (!s) return;
     // schedule beat sounds a little ahead on the audio clock
     const next = Math.ceil((now - s.start) / s.period);
@@ -317,32 +474,69 @@ class BeatView implements View {
         this.scheduled = next;
       }
     }
-    const n = s.n, cell = Math.floor(Math.min((w - 20) / n, (h - 300) / n)), gw = cell * n;
-    const x0 = (w - gw) / 2, y0 = 80;
+    const n = s.n, cell = Math.floor(Math.min((w - 28) / n, (h - 300) / n)), gw = cell * n;
+    const x0 = (w - gw) / 2, y0 = 84;
     this.geo = { x0, y0, cell, w, h, pad: Math.min(h - 95, y0 + gw + 120) };
 
-    // the floor
-    for (let i = 0; i < n * n; i++) {
-      const x = x0 + (i % n) * cell, y = y0 + ((i / n) | 0) * cell, o = s.tiles[i];
-      const col = o >= 0 ? playerById(ctx, o).color : null;
-      const pa = this.paintAt.get(i), pk = pa === undefined ? 1 : clamp((t - pa) / 0.3, 0, 1);
-      rr(c, x + 2, y + 2, cell - 4, cell - 4, 8);
-      if (col) {
-        c.fillStyle = rgba(col, 0.35 + 0.35 * pulse);
-        c.fill();
-        if (pk < 1) glow(c, x + cell / 2, y + cell / 2, cell * (1 - pk) * 1.4, col, 1);
-      } else {
-        c.fillStyle = (i + ((i / n) | 0)) % 2 ? 'rgba(255,255,255,.05)' : 'rgba(255,255,255,.09)';
-        c.fill();
+    // Fever: the bed behind the floor turns into a pink and yellow overprinted poster band
+    if (fever) {
+      c.save();
+      c.globalCompositeOperation = 'multiply';
+      c.fillStyle = PRINT.yellow;
+      c.fillRect(0, y0 - 18, w, gw + 36);
+      c.fillStyle = PRINT.pink;
+      c.beginPath();
+      c.moveTo(0, y0 + gw * 0.55 + 18);
+      c.lineTo(w, y0 + gw * 0.25);
+      c.lineTo(w, y0 + gw + 18);
+      c.lineTo(0, y0 + gw + 18);
+      c.closePath();
+      c.fill();
+      c.restore();
+    }
+    // a big stamped ring behind the floor on every downbeat of the bar
+    const bar = Math.floor(beatF);
+    if (on && bar % 4 === 0 && ph < 0.6) {
+      // the downbeat stamps a frame round the floor: lands wide, settles in and thins away
+      const k = ph / 0.6, land = Math.min(1, k / 0.25), g = 4 + 8 * Math.pow(1 - land, 3) + 4 * land;
+      c.save();
+      c.globalCompositeOperation = 'multiply';
+      c.lineWidth = 8 * (1 - k) + 1;
+      c.strokeStyle = PRINT.pink;
+      c.strokeRect(x0 - g + 4, y0 - g + 3, gw + g * 2, gw + g * 2);
+      c.strokeStyle = PRINT.blue;
+      c.strokeRect(x0 - g, y0 - g, gw + g * 2, gw + g * 2);
+      c.restore();
+    }
+
+    // the floor (cached), then fresh paint stamping in
+    const fl = this.paintFloor(s, cell);
+    if (fl) c.drawImage(fl, x0 - 12, y0 - 12, gw + 24, gw + 24);
+    for (const [i, at] of this.paintAt) {
+      const k = (t - at) / 0.35;
+      if (k >= 1) {
+        this.paintAt.delete(i);
+        continue;
       }
-      c.strokeStyle = col ? rgba(col, 0.9) : 'rgba(255,255,255,.08)';
-      c.lineWidth = col ? 1.5 : 1;
-      c.stroke();
+      const o = s.tiles[i];
+      if (o < 0) continue;
+      // the stamp coming down: the tile's own ink lands oversized and settles onto the floor
+      const sc = 1 + 0.3 * Math.pow(1 - k, 3), x = x0 + ((i % n) + 0.5) * cell, y = y0 + (((i / n) | 0) + 0.5) * cell, hs = (cell / 2 - 2) * sc;
+      c.save();
+      c.globalAlpha = 1 - k;
+      c.fillStyle = this.col(o);
+      c.fillRect(x - hs, y - hs, hs * 2, hs * 2);
+      c.globalAlpha = 1;
+      c.lineWidth = 2 * (1 - k);
+      c.strokeStyle = PRINT.ink;
+      c.strokeRect(x - hs, y - hs, hs * 2, hs * 2);
+      c.restore();
     }
     // dancers
     for (const p of ctx.players) {
       const i = s.pos[p.id];
       if (i === undefined) continue;
+      const col = ink(p.color);
       const tx = x0 + ((i % n) + 0.5) * cell, ty = y0 + (((i / n) | 0) + 0.5) * cell;
       const sh = this.shown.get(p.id) ?? [tx, ty];
       const k = 1 - Math.exp(-22 * dt);
@@ -350,51 +544,101 @@ class BeatView implements View {
       sh[1] = mix(sh[1], ty, k);
       this.shown.set(p.id, sh);
       const hop = this.hopAt.has(p.id) ? Math.max(0, Math.sin(clamp((t - this.hopAt.get(p.id)!) / 0.18, 0, 1) * Math.PI)) : 0;
-      if (p.id === ctx.me) glow(c, sh[0], sh[1], cell, p.color, 0.6);
       const stw = s.streak[p.id] ?? 0;
+      // the floor shadow: a flat ink ellipse that shrinks as the dancer hops
+      c.fillStyle = PRINT.ink;
+      c.beginPath();
+      c.ellipse(sh[0] + 2, sh[1] + cell * 0.32, cell * 0.3 * (1 - hop * 0.3), cell * 0.08, 0, 0, TAU);
+      c.fill();
       if (stw >= s.wide || fever) {
-        // wide brush: a bar under the dancer, and a crown of light if it came from a streak
+        // wide brush: a printed bar under the dancer; a yellow halftone halo if it came from a streak
+        if (stw >= s.wide) {
+          circlePath(c, sh[0], sh[1] - cell * 0.05, cell * (0.5 + 0.05 * pulse));
+          riso(c, PRINT.yellow, PRINT.pink, 2);
+        }
         c.save();
-        c.strokeStyle = rgba(p.color, 0.6 + 0.4 * pulse);
-        c.lineWidth = 3;
-        c.beginPath();
-        c.ellipse(sh[0], sh[1] + cell * 0.3, cell * 0.85, cell * 0.16, 0, 0, TAU);
-        c.stroke();
+        c.globalCompositeOperation = 'multiply';
+        c.fillStyle = col;
+        rr(c, sh[0] - cell * 0.85, sh[1] + cell * 0.28, cell * 1.7, cell * 0.14, 3);
+        c.fill();
         c.restore();
-        if (stw >= s.wide) glow(c, sh[0], sh[1], cell * 0.9, '#FFD23F', 0.35 + 0.3 * pulse);
       }
-      blob(c, sh[0], sh[1] - hop * cell * 0.3 - cell * 0.05, cell * 0.36, p.color, t, { seed: p.id, squash: -0.12 * pulse + hop * 0.1, mouth: (s.streak[p.id] ?? 0) > 4 ? 'o' : 'smile' });
-      const st = s.streak[p.id] ?? 0;
-      if (st > 1) text(c, `×${st}`, sh[0], sh[1] - cell * 0.62, 12, '#fff', { weight: 700, shadow: true });
+      if (p.id === ctx.me) {
+        // me: a stamped ring that kicks on each beat
+        c.lineWidth = 3;
+        c.strokeStyle = PRINT.ink;
+        c.beginPath();
+        c.arc(sh[0], sh[1] - cell * 0.05, cell * (0.47 + 0.06 * pulse), 0, TAU);
+        c.stroke();
+      }
+      risoDancer(c, sh[0], sh[1] - hop * cell * 0.3 - cell * 0.05, cell * 0.36, col, t, p.id, -0.12 * pulse + hop * 0.1, stw > 4);
+      if (stw > 1) {
+        const tx2 = sh[0], ty2 = sh[1] - cell * 0.66;
+        c.font = `700 12px ${ROUND}`;
+        const tw = c.measureText(`×${stw}`).width + 10;
+        c.fillStyle = PRINT.ink;
+        rr(c, tx2 - tw / 2, ty2 - 8, tw, 16, 3);
+        c.fill();
+        say(c, `×${stw}`, tx2, ty2 + 0.5, 12, PRINT.paper, { font: ROUND, caps: false });
+      }
     }
 
-    // beat ring and my streak
-    const my = s.streak[ctx.me] ?? 0, me = playerById(ctx, ctx.me);
+    // top: my streak, stamped, and the beat count
+    const my = s.streak[ctx.me] ?? 0, me = ink(playerById(ctx, ctx.me).color);
     const left = Math.max(0, s.beats - 1 - s.beat);
-    text(c, now < s.start ? 'Get ready…' : my >= s.wide && !fever ? `Streak ×${my}  WIDE` : `Streak ×${my}`, w / 2, 34, 22, my >= s.wide ? '#FFD23F' : '#fff', { weight: 700, shadow: true });
+    const head = now < s.start ? 'get ready…' : my >= s.wide && !fever ? `streak ×${my}  wide` : `streak ×${my}`;
+    const hsz = 26 * (1 + 0.06 * pulse);
+    if (my >= s.wide) {
+      c.font = `700 ${hsz}px ${ROUND}`;
+      const tw = c.measureText(head).width;
+      highlightBar(c, w / 2 - tw / 2 - 8, 20, tw + 16, 30, PRINT.yellow);
+    }
+    say(c, head, w / 2 + 3, 36, hsz, PRINT.pink, { font: ROUND, caps: false });
+    say(c, head, w / 2, 34, hsz, PRINT.ink, { font: ROUND, caps: false });
     const toFever = s.fever - 1 - s.beat;
-    text(c, fever ? `FEVER: steals take it all · ${left} beats left` : toFever <= 16 ? `Fever in ${toFever}` : `${left} beats left · ×${s.wide} = wide brush`, w / 2, 58, 12, fever || toFever <= 16 ? '#FFD23F' : 'rgba(255,255,255,.6)', { weight: fever ? 700 : 400 });
+    const sub = fever ? `fever: steals take it all · ${left} beats left` : toFever <= 16 ? `fever in ${toFever}` : `${left} beats left · ×${s.wide} = wide brush`;
+    if (fever || toFever <= 16) {
+      c.font = `700 13px ${ROUND}`;
+      const tw = c.measureText(sub).width;
+      highlightBar(c, w / 2 - tw / 2 - 6, 54, tw + 12, 18, PRINT.pink);
+    }
+    say(c, sub, w / 2, 63, 13, PRINT.ink, { font: ROUND, caps: false });
 
-    // the pad
+    // the pad: printed buttons, a stamped ring in my ink on every beat
     const pcx = w / 2, pcy = this.geo.pad;
-    c.save();
-    c.strokeStyle = rgba(me.color, 0.3 + 0.7 * pulse);
-    c.lineWidth = 3 + pulse * 5;
-    c.beginPath();
-    c.arc(pcx, pcy, 26 + pulse * 10, 0, TAU);
+    circlePath(c, pcx, pcy, 22);
+    c.fillStyle = me;
+    c.fill();
+    c.lineWidth = 2.5;
+    c.strokeStyle = PRINT.ink;
     c.stroke();
-    c.restore();
+    if (on) stampRing(c, pcx, pcy, 32, ph / 0.7, me, 8);
+    // four beat ticks under the ring: which beat of the bar
+    for (let b2 = 0; b2 < 4; b2++) {
+      const bx = pcx - 18 + b2 * 12, cur = on && ((bar % 4) + 4) % 4 === b2;
+      c.fillStyle = cur ? PRINT.pink : PRINT.ink;
+      c.beginPath();
+      c.arc(bx, pcy + 104, cur ? 4.5 : 2.5, 0, TAU);
+      c.fill();
+    }
     const fb = this.tapFeedback, fk = fb ? clamp((t - fb.at) / 0.35, 0, 1) : 1;
     for (let d = 0; d < 4; d++) {
       const ax = pcx + DIRS[d][0] * 62, ay = pcy + DIRS[d][1] * 62;
       c.save();
       c.translate(ax, ay);
-      c.rotate((d * Math.PI) / 2);
-      c.fillStyle = 'rgba(255,255,255,.12)';
+      c.fillStyle = PRINT.ink;
+      c.beginPath();
+      c.arc(3, 3, 30, 0, TAU);
+      c.fill();
+      c.fillStyle = PRINT.paper;
       c.beginPath();
       c.arc(0, 0, 30, 0, TAU);
       c.fill();
-      c.fillStyle = '#fff';
+      c.lineWidth = 2.5;
+      c.strokeStyle = PRINT.ink;
+      c.stroke();
+      c.rotate((d * Math.PI) / 2);
+      c.fillStyle = PRINT.ink;
       c.beginPath();
       c.moveTo(0, -14);
       c.lineTo(12, 6);
@@ -403,11 +647,70 @@ class BeatView implements View {
       c.fill();
       c.restore();
     }
-    if (fb && fk < 1) text(c, fb.ok ? 'On beat' : 'Off', pcx, pcy, 14, fb.ok ? '#3DDC97' : '#FF4D6D', { weight: 700, alpha: 1 - fk });
+    if (fb && fk < 1) {
+      const lab = fb.ok ? 'on beat' : 'off';
+      c.font = `700 14px ${ROUND}`;
+      const tw = c.measureText(lab).width + 12, sc = 1 + 0.3 * Math.pow(1 - Math.min(1, fk / 0.3), 3);
+      c.save();
+      c.translate(pcx, pcy);
+      c.scale(sc, sc);
+      c.fillStyle = fb.ok ? PRINT.teal : PRINT.pink;
+      rr(c, -tw / 2, -10, tw, 20, 3);
+      c.fill();
+      say(c, lab, 0, 0.5, 14, PRINT.ink, { font: ROUND, caps: false });
+      c.restore();
+    }
     scoreRow(c, ctx, s.scores, h - 34, w);
-    vignette(c, w, h, 0.4);
-    banner(c, w, h * 0.8, this.bannerText, (t - this.bannerAt) / 1.2, '#fff', 40);
+    this.poster(c, w, h);
+    banner(c, w, h * 0.8, this.bannerText, (t - this.bannerAt) / 1.2, PRINT.ink, 40);
   }
+
+  /** Fever / faster: an overprinted poster flash. Yellow and pink plates slam in from opposite sides, the word stamps on top. */
+  private poster(c: C2D, w: number, h: number): void {
+    const k = (this.t - this.posterAt) / 0.9;
+    if (k < 0 || k >= 1) return;
+    const inK = Math.min(1, k / 0.18), outK = k > 0.72 ? (k - 0.72) / 0.28 : 0;
+    const e = 1 - Math.pow(1 - inK, 3), band = h * 0.3, cy = h * 0.42;
+    c.save();
+    c.globalCompositeOperation = 'multiply';
+    const slide = (dir: number) => (1 - e) * dir * w + outK * -dir * w * 1.1;
+    if (this.posterBoth) {
+      c.fillStyle = PRINT.yellow;
+      c.fillRect(slide(-1) - 10, cy - band / 2 - 14, w + 20, band);
+    }
+    c.fillStyle = PRINT.pink;
+    c.fillRect(slide(1) - 10, cy - band / 2 + 14, w + 20, band);
+    const p = halftone(c, PRINT.ink, 7, 0.18);
+    if (p) {
+      c.fillStyle = p;
+      c.fillRect(slide(1) - 10, cy + band * 0.1, w + 20, band * 0.4 + 14);
+    }
+    c.restore();
+    const land = Math.min(1, Math.max(0, (k - 0.08) / 0.2)), sc = 1 + 0.5 * Math.pow(1 - land, 3);
+    if (land > 0 && outK < 1) {
+      c.save();
+      c.translate(w / 2, cy + 6);
+      c.scale(sc, sc);
+      say(c, this.posterText, 6, 5, 84, PRINT.pink, { font: ROUND, caps: false });
+      say(c, this.posterText, 0, 0, 84, PRINT.ink, { font: ROUND, caps: false });
+      c.restore();
+    }
+  }
+}
+
+/** A flat printed swipe of colour behind a word, multiplied into the paper. */
+function highlightBar(c: C2D, x: number, y: number, w: number, h: number, col: string): void {
+  c.save();
+  c.globalCompositeOperation = 'multiply';
+  c.fillStyle = col;
+  c.beginPath();
+  c.moveTo(x, y + 2);
+  c.lineTo(x + w, y);
+  c.lineTo(x + w - 3, y + h);
+  c.lineTo(x + 2, y + h - 1);
+  c.closePath();
+  c.fill();
+  c.restore();
 }
 
 export const beatThieves: GameDef = {
