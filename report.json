@@ -1,0 +1,57 @@
+{
+  "fps": {
+    "Pulse Auction": {
+      "fps": 60,
+      "worstMs": 17
+    },
+    "Bloom Clash": {
+      "fps": 60,
+      "worstMs": 17
+    },
+    "Fault Line": {
+      "fps": 60,
+      "worstMs": 17
+    },
+    "Rune Duel": {
+      "fps": 60,
+      "worstMs": 17
+    },
+    "Beat Thieves": {
+      "fps": 60,
+      "worstMs": 17
+    },
+    "Chord Hunt": {
+      "fps": 60,
+      "worstMs": 17
+    },
+    "Lantern Hunt": {
+      "fps": 60,
+      "worstMs": 17
+    },
+    "Puppet Swap": {
+      "fps": 60,
+      "worstMs": 17
+    },
+    "Whisper Map": {
+      "fps": 60,
+      "worstMs": 17
+    },
+    "Spark Chain": {
+      "fps": 60,
+      "worstMs": 17
+    },
+    "Edge Pinball": {
+      "fps": 60,
+      "worstMs": 17
+    },
+    "Mosaic Rush": {
+      "fps": 60,
+      "worstMs": 17
+    },
+    "Huddle Hop": {
+      "fps": 60,
+      "worstMs": 17
+    }
+  },
+  "logs": []
+}
