@@ -667,7 +667,7 @@ export class App {
             { class: 'btn go wide', disabled: !ok, onclick: () => this.startGame() },
             g ? (ok ? `Play ${g.name}` : online.length < g.min ? `${g.name} needs ${g.min} players` : `${g.name} takes up to ${g.max}`) : 'Pick a game',
           ),
-          h('button', { class: 'btn ghost wide', disabled: playable.length < 2, onclick: () => this.startMix(playable) }, `Party mix: ${Math.min(5, playable.length)} games in a row`),
+          h('button', { class: 'btn ghost wide', disabled: playable.length < 2, onclick: () => this.startMix(playable) }, playable.length < 2 ? 'Party mix: needs more players' : `Party mix: ${Math.min(5, playable.length)} games in a row`),
         );
       }
       // Once friends are in, fold the codes away so the games are in reach (the button brings them back).

@@ -9,7 +9,7 @@ import { join, extname } from 'node:path';
 
 const [dist = 'dist', out = 'shots'] = process.argv.slice(2);
 const chrome = process.env.CHROME_PATH || 'google-chrome';
-const W = 390, H = 844, DPR = 2;
+let W = 390, H = 844, DPR = 2;
 const types = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.woff2': 'font/woff2', '.txt': 'text/plain' };
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -109,6 +109,21 @@ await sleep(2500);
 await shot('03-lobby-codes', true);
 await run(`document.querySelector('.check details') && (document.querySelector('.check details').open = true)`);
 await shot('03b-lobby-check');
+// a narrow phone with a long hotspot name and address, then the same with large system text (zoom 1.3)
+{
+  const keepW = W;
+  W = 360;
+  await cdp('Emulation.setDeviceMetricsOverride', { width: W, height: H, deviceScaleFactor: DPR, mobile: true });
+  await run(`hot.info = { hotspot: true, ssid: 'AndroidShare_5727', pass: '3skrg5qx9e3qgxv', ip: '10.166.109.137', port: 8080, token: 'x', all: [{ iface: 'ap0', ip: '10.166.109.137' }] }; hot.lobby()`);
+  await sleep(900);
+  await shot('03c-codes-360', true);
+  await run(`document.body.style.zoom = '1.3'`);
+  await sleep(500);
+  await shot('03d-codes-360-big-text', true);
+  await run(`document.body.style.zoom = ''`);
+  W = keepW;
+  await cdp('Emulation.setDeviceMetricsOverride', { width: W, height: H, deviceScaleFactor: DPR, mobile: true });
+}
 await run(`hot.info = null; hot.lobby()`);
 await sleep(1200);
 await shot('04-lobby', true);
