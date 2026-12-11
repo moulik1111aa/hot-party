@@ -28,14 +28,17 @@ const server = createServer(async (req, res) => {
 await new Promise((r) => server.once('listening', r));
 const port = server.address().port;
 
-const proc = spawn(chrome, ['--headless=new', '--no-sandbox', '--remote-debugging-port=9333', `--user-data-dir=/tmp/hot-shots-${Date.now()}`, '--autoplay-policy=no-user-gesture-required', '--hide-scrollbars', 'about:blank'], { stdio: 'ignore' });
-let version;
-for (let i = 0; i < 60 && !version; i++) {
+const dir = `/tmp/hot-shots-${Date.now()}`;
+const proc = spawn(chrome, ['--headless=new', '--no-sandbox', '--remote-debugging-port=0', `--user-data-dir=${dir}`, '--no-first-run', '--autoplay-policy=no-user-gesture-required', '--hide-scrollbars', 'about:blank'], { stdio: ['ignore', 'ignore', 'pipe'] });
+let errText = '';
+proc.stderr.on('data', (d) => (errText += d).length > 4000 && (errText = errText.slice(-4000)));
+let devPort = 0;
+for (let i = 0; i < 160 && !devPort; i++) {
   await sleep(250);
-  version = await fetch('http://127.0.0.1:9333/json/version').then((r) => r.json()).catch(() => null);
+  devPort = Number((await readFile(`${dir}/DevToolsActivePort`, 'utf8').catch(() => '')).split('\n')[0]) || 0;
 }
-if (!version) throw new Error('Chrome did not start');
-const list = await fetch('http://127.0.0.1:9333/json/list').then((r) => r.json());
+if (!devPort) throw new Error('Chrome did not start\n' + errText);
+const list = await fetch(`http://127.0.0.1:${devPort}/json/list`).then((r) => r.json());
 const ws = new WebSocket(list.find((t) => t.type === 'page').webSocketDebuggerUrl);
 await new Promise((r) => ws.addEventListener('open', r, { once: true }));
 let seq = 0;
