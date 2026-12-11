@@ -81,5 +81,5 @@ export function decodeToPlayer(raw: string): ToPlayer | null {
 
 /** A name a player may use: trimmed, 1 to 14 characters, no control characters. */
 export function cleanName(name: string): string {
-  return name.replace(/[\u0000-\u001f\u007f-\u009f​-‏ -‮]/g, '').trim().slice(0, 14);
+  return name.replace(/[\u0000-\u001f\u007f-\u009f\u00ad\u200b-\u200f\u2028-\u202e\u2060-\u206f\ufeff]/g, '').trim().slice(0, 14);
 }

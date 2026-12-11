@@ -5,3 +5,4 @@ android/
 *.keystore
 *.jks
 .env*
+.run/
