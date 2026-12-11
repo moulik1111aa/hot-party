@@ -8,6 +8,88 @@ export interface Bot {
 }
 
 export const BOTS: Record<string, (ctx: ViewCtx) => Bot> = {
+  puppet: (ctx) => {
+    let last = 0, guessed = -1;
+    return {
+      tick(now, view) {
+        const s = view.s;
+        if (!s || now - last < 60) return;
+        last = now;
+        if (s.ph === 'race') {
+          const pup = s.rs.find((r: any) => r.id === s.pup);
+          const next = view.hs.find((x: number) => x > pup.x);
+          const lead = s.order === 'help' ? 30 + Math.random() * 20 : 10 + Math.random() * 70;
+          if (next !== undefined && next - pup.x < lead && !pup.air) ctx.send({ jump: true });
+          ctx.send({ run: pup.st > (s.order === 'help' ? 40 : 10) });
+        } else if (s.ph === 'guess' && guessed !== s.round) {
+          guessed = s.round;
+          const others = ctx.players.filter((p) => p.id !== ctx.me);
+          ctx.send({ guess: others[Math.floor(Math.random() * others.length)].id });
+        }
+      },
+    };
+  },
+  lantern: (ctx) => {
+    let last = 0, wander = Math.random() * 6.28, lampAt = 0;
+    return {
+      tick(now, view) {
+        const s = view.s;
+        if (!s || now - last < 100) return;
+        last = now;
+        let tx = 0, ty = 0;
+        const fly = [...s.ff].sort((a: any, b: any) => Math.hypot(a.x - s.me.x, a.y - s.me.y) - Math.hypot(b.x - s.me.x, b.y - s.me.y))[0];
+        const prey = s.ps.find((p: any) => p.on && Math.hypot(p.x - s.me.x, p.y - s.me.y) < 140);
+        if (prey) [tx, ty] = [prey.x - s.me.x, prey.y - s.me.y];
+        else if (fly) [tx, ty] = [fly.x - s.me.x, fly.y - s.me.y];
+        else {
+          wander += (Math.random() - 0.5) * 0.6;
+          [tx, ty] = [Math.cos(wander), Math.sin(wander)];
+          if (s.me.x < 80 || s.me.x > 820 || s.me.y < 80 || s.me.y > 820) [tx, ty] = [450 - s.me.x, 450 - s.me.y];
+        }
+        const l = Math.hypot(tx, ty) || 1;
+        ctx.send({ mx: tx / l, my: ty / l });
+        if (prey && s.me.cd === 0 && Math.hypot(prey.x - s.me.x, prey.y - s.me.y) < 110) ctx.send({ pounce: true });
+        if (now - lampAt > 4000 + Math.random() * 3000) {
+          lampAt = now;
+          ctx.send({ lamp: s.me.bat > 40 ? !s.me.on : false });
+        }
+      },
+    };
+  },
+  chord: (ctx) => {
+    let target = -1, lastRound = -1, p = 60;
+    return {
+      tick(_n, view) {
+        const s = view.s;
+        if (!s) return;
+        if (s.round !== lastRound) {
+          lastRound = s.round;
+          // each bot aims at the chord note for its seat (players talk to each other in real life)
+          target = 60 + s.pcs[ctx.seat % s.pcs.length] + (ctx.seat >= s.pcs.length ? 12 : 0);
+        }
+        p += Math.sign(target - p) * Math.min(0.15, Math.abs(target - p));
+        view.pitch = p;
+        ctx.send({ p });
+      },
+    };
+  },
+  beat: (ctx) => {
+    let last = -1;
+    const sloppy = 40 + Math.random() * 120;
+    return {
+      tick(_n, view) {
+        const s = view.s;
+        if (!s) return;
+        const now = ctx.clock(), k = Math.round((now - s.start) / s.period);
+        if (k <= last || k < 0) return;
+        const target = s.start + k * s.period + (Math.random() - 0.5) * sloppy;
+        if (now >= target) {
+          last = k;
+          ctx.send({ dir: Math.floor(Math.random() * 4), at: Math.round(now) });
+        }
+      },
+    };
+  },
   rune: (ctx) => {
     let did = '';
     const skill = 0.02 + Math.random() * 0.1;

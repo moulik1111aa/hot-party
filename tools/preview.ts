@@ -103,7 +103,7 @@ for (let f = 0; simNow < 1000 + (shots[shots.length - 1] + 0.01) * 1000; f++) {
     // still exercise drawing between shots, so errors show
     for (const p of ps) p.view.frame(p.canvas.getContext('2d'), W, H, tSec, dt);
   }
-  if (f % 600 === 0) console.log('t', tSec.toFixed(0), JSON.stringify(ps[0].view.s ? { ph: ps[0].view.s.ph, lot: ps[0].view.s.lot, hold: ps[0].view.s.hold } : null));
+  if (f % 600 === 0) console.log("t", tSec.toFixed(0), JSON.stringify(ps[0].view.s ?? null).slice(0, 300));
   if (room.state().phase !== 'play' && room.state().phase !== 'intro' && tSec > 2) {
     console.log('phase', room.state().phase, 'at', tSec.toFixed(1));
     break;

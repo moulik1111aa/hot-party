@@ -1,6 +1,6 @@
 // Helpers shared by the games: smooth motion between snapshots, touch input, a thumb joystick and the HUD.
 
-import { TAU, clamp, glow, rgba, rr, text, type C2D } from '../render/draw.ts';
+import { FONT, TAU, clamp, glow, rgba, rr, text, type C2D } from '../render/draw.ts';
 import type { ViewCtx } from './api.ts';
 
 /** How far behind the host clock screens draw, so there is always a later snapshot to blend toward. */
@@ -113,12 +113,13 @@ export class Stick {
   private sentX = 0;
   private sentY = 0;
   private off: () => void = () => {};
-  constructor(private ctx: ViewCtx, private radius = 56) {}
+  /** skip: touches that start where it returns true (a button) do not move the stick. */
+  constructor(private ctx: ViewCtx, private radius = 56, private skip: (x: number, y: number) => boolean = () => false) {}
 
   attach(el: HTMLElement): void {
     this.off = pointer(el, {
       down: (x, y, id) => {
-        if (this.on) return;
+        if (this.on || this.skip(x, y)) return;
         this.on = true;
         this.id = id;
         this.ox = x;
@@ -202,13 +203,16 @@ export function timeBar(c: C2D, w: number, k: number, col: string, y = 0): void 
 export function scoreRow(c: C2D, ctx: ViewCtx, scores: Record<number, number> | Map<number, number>, y: number, w: number): void {
   const get = (id: number) => (scores instanceof Map ? scores.get(id) : scores[id]) ?? 0;
   const ps = ctx.players;
-  const size = ps.length > 6 ? 11 : 13;
   c.save();
-  c.font = `600 ${size}px sans-serif`;
   const items = ps.map((p) => ({ p, label: `${p.name.slice(0, 7)} ${get(p.id)}` }));
-  const widths = items.map((i) => c.measureText(i.label).width + size * 2.6);
-  const total = widths.reduce((a, b) => a + b, 0) + (items.length - 1) * 6;
-  let x = Math.max(8, (w - total) / 2);
+  let size = 13, widths: number[] = [];
+  for (; size >= 8; size--) {
+    c.font = `600 ${size}px ${FONT}`;
+    widths = items.map((i) => c.measureText(i.label).width + size * 2.4);
+    if (widths.reduce((a, b) => a + b, 0) + (items.length - 1) * 5 <= w - 12) break;
+  }
+  const total = widths.reduce((a, b) => a + b, 0) + (items.length - 1) * 5;
+  let x = Math.max(6, (w - total) / 2);
   items.forEach((it, i) => {
     const bw = widths[i], h = size * 2;
     rr(c, x, y, bw, h, h / 2);
@@ -224,7 +228,7 @@ export function scoreRow(c: C2D, ctx: ViewCtx, scores: Record<number, number> | 
     c.arc(x + h / 2, y + h / 2, size * 0.38, 0, TAU);
     c.fill();
     text(c, it.label, x + h * 0.85, y + h / 2 + 0.5, size, '#fff', { align: 'left' });
-    x += bw + 6;
+    x += bw + 5;
   });
   c.restore();
 }

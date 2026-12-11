@@ -18,6 +18,7 @@ export interface HostApi {
 export interface HostGame {
   init(players: number[], seed: number, api: HostApi): void;
   input(pid: number, d: unknown): void;
+  /** dt in seconds (at most 0.1), now in host ms. */
   tick(dt: number, now: number): void;
   /** What player pid's screen needs to draw now. Kept small: sent up to 20 times a second. */
   snapshot(pid: number): unknown;

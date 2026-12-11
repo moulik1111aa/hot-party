@@ -287,3 +287,19 @@ export function hexPath(c: C2D, x: number, y: number, r: number): void {
   }
   c.closePath();
 }
+
+/** Little stars circling a dazed head. */
+export function dizzy(c: C2D, x: number, y: number, t: number, col = '#FFD23F', r = 12): void {
+  c.save();
+  c.fillStyle = col;
+  for (let i = 0; i < 3; i++) {
+    const a = t * 5 + (i * TAU) / 3, px = x + Math.cos(a) * r, py = y + Math.sin(a) * r * 0.35, s = 3.2;
+    c.beginPath();
+    for (let k = 0; k < 8; k++) {
+      const rr2 = k % 2 ? s * 0.45 : s, aa = (k * Math.PI) / 4;
+      k ? c.lineTo(px + Math.cos(aa) * rr2, py + Math.sin(aa) * rr2) : c.moveTo(px + Math.cos(aa) * rr2, py + Math.sin(aa) * rr2);
+    }
+    c.fill();
+  }
+  c.restore();
+}
