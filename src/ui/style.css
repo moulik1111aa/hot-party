@@ -129,7 +129,8 @@ h3 { font-size: 15px; font-weight: 600; color: var(--soft); text-transform: uppe
 .gc.on::after { opacity: 1; }
 .gc .p { position: absolute; left: 12px; top: 12px; font-size: 11px; font-weight: 600; padding: 3px 8px; border-radius: 99px; background: rgba(0, 0, 0, 0.35); }
 .gc .q { position: absolute; right: 10px; bottom: 10px; width: 24px; height: 24px; border-radius: 50%; background: var(--a); color: #150a2c; font-weight: 700; font-size: 14px; display: grid; place-items: center; animation: pop 0.35s var(--spring); }
-.gc .b { font-size: 12px; color: var(--soft); line-height: 1.25; }
+.gc .b { font-size: 11.5px; color: rgba(255, 255, 255, 0.62); line-height: 1.28; margin-top: 3px; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+.gc:hover { transform: translateY(-2px); }
 
 /* the join panel */
 .join { display: grid; gap: 14px; }
@@ -152,7 +153,15 @@ h3 { font-size: 15px; font-weight: 600; color: var(--soft); text-transform: uppe
 .how { list-style: none; padding: 0; margin: 22px 0 0; display: grid; gap: 10px; text-align: left; max-width: 360px; }
 .how li { display: flex; gap: 12px; align-items: center; padding: 12px 14px; border-radius: 18px; background: rgba(255, 255, 255, 0.07); font-size: 17px; line-height: 1.25; }
 .how li b { flex: none; display: grid; place-items: center; width: 28px; height: 28px; border-radius: 50%; background: var(--a); color: #150a2c; font-weight: 700; }
-.count { margin-top: 26px; font-size: 64px; font-weight: 700; color: #fff; animation: beat 1s var(--spring) infinite; }
+.count { font-size: 64px; font-weight: 700; color: #fff; animation: beat 1s var(--spring) infinite; text-shadow: 0 0 24px color-mix(in srgb, var(--a) 80%, transparent); }
+.cring { position: relative; margin: 26px auto 0; width: 128px; height: 128px; border-radius: 50%; display: grid; place-items: center;
+  background: radial-gradient(circle, color-mix(in srgb, var(--a) 22%, transparent) 0 55%, transparent 70%); box-shadow: inset 0 0 0 3px color-mix(in srgb, var(--a) 35%, transparent); }
+.cring::before { content: ''; position: absolute; inset: -6px; border-radius: 50%; border: 4px solid transparent; border-top-color: var(--a); border-right-color: color-mix(in srgb, var(--a) 50%, transparent); animation: spin 1s linear infinite; filter: drop-shadow(0 0 8px var(--a)); }
+@keyframes spin { to { transform: rotate(360deg); } }
+.who { display: flex; flex-wrap: wrap; gap: 10px 14px; justify-content: center; margin-top: 20px; max-width: 360px; }
+.who .w { display: flex; flex-direction: column; align-items: center; gap: 4px; font-size: 12px; font-weight: 600; color: var(--soft); animation: in 0.5s var(--ease) both; }
+.who .w.me { color: #fff; }
+.who .w.me .pl-ic, .who .w.me canvas { filter: drop-shadow(0 0 8px var(--a)); }
 @keyframes beat { 0% { transform: scale(1.25); } 30% { transform: scale(1); } }
 .order { display: flex; gap: 6px; justify-content: center; margin-top: 18px; flex-wrap: wrap; }
 .order .ph { width: 44px; height: 70px; border-radius: 10px; background: rgba(255, 255, 255, 0.1); display: grid; place-items: center; font-size: 12px; font-weight: 600; box-shadow: inset 0 0 0 2px var(--c); padding: 2px; overflow: hidden; }
@@ -169,6 +178,14 @@ h3 { font-size: 15px; font-weight: 600; color: var(--soft); text-transform: uppe
 .rk.me { outline: 2px solid rgba(255, 255, 255, 0.6); outline-offset: 2px; }
 .rk .pts { color: var(--mint); font-weight: 700; }
 .rk .tot { font-size: 13px; color: var(--faint); font-weight: 500; }
+.rk .av { position: relative; width: 34px; height: 34px; }
+.rk .av .cr { position: absolute; left: 50%; top: -13px; transform: translateX(-50%) rotate(-8deg); animation: pop 0.5s var(--spring) 0.4s both; filter: drop-shadow(0 2px 3px rgba(0,0,0,0.4)); }
+.rk.m1 .pos { color: var(--sun); }
+.rk.m2 .pos { color: #d7e3f4; }
+.rk.m3 .pos { color: #e3a06a; }
+.rk.m2 { box-shadow: inset 3px 0 0 #d7e3f4; }
+.rk.m3 { box-shadow: inset 3px 0 0 #e3a06a; }
+.rk .pts { font-size: 20px; text-shadow: 0 0 12px rgba(56, 230, 178, 0.45); }
 
 /* podium */
 .podium { display: flex; align-items: flex-end; justify-content: center; gap: 8px; margin-top: 30px; height: 300px; }

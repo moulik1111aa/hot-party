@@ -1,3 +1,4 @@
+const CROWN = '<svg viewBox="0 0 24 16" width="22" height="15"><path d="M2 14 L1 3 L7 8 L12 1 L17 8 L23 3 L22 14 Z" fill="#FFD23F" stroke="#8a5a00" stroke-width="1.2" stroke-linejoin="round"/></svg>';
 // The app around the games: name, create or join a room, the lobby, each game's intro, the game itself,
 // results and the podium. The same page runs on the host's Android app and in every guest's browser.
 // Nothing is saved: the name and a reconnect code live in this tab's session only.
@@ -588,6 +589,7 @@ export class App {
           h('span', { class: 'p' }, `${g.min}–${g.max} players`),
           h('div', { class: 'n' }, g.name),
           h('div', { class: 'k' }, g.kind),
+          h('div', { class: 'b' }, g.blurb),
         );
         cards.set(g.id, card);
         grid.append(card);
@@ -867,6 +869,10 @@ export class App {
   private intro(def: GameDef, players: { id: number; name: string; color: string }[]): void {
     const me = this.client?.you;
     const count = h('div', { class: 'count' }, '');
+    const ring = h('div', { class: 'cring' }, count);
+    const who = def.table
+      ? null
+      : h('div', { class: 'who' }, ...players.slice(0, 8).map((p, i) => h('div', { class: `w${p.id === me ? ' me' : ''}` }, avatar(p.color, 30, i), h('span', {}, p.id === me ? 'You' : p.name.slice(0, 7)))));
     const order = def.table
       ? h(
           'div',
@@ -883,7 +889,8 @@ export class App {
         h('div', { class: 'gname' }, def.name),
         h('ol', { class: 'how' }, ...def.how.map((line, i) => h('li', {}, h('b', {}, String(i + 1)), line))),
         order,
-        count,
+        who,
+        ring,
       ),
       'intro',
     );
@@ -963,10 +970,10 @@ export class App {
             const col = COLORS[p?.color ?? 0];
             return h(
               'div',
-              { class: `rk${r.place === 1 && first < rows.length ? ' p1' : ''}${r.id === me ? ' me' : ''}`, style: { animationDelay: `${0.15 + i * 0.09}s` } },
+              { class: `rk m${Math.min(r.place, 4)}${r.place === 1 && first < rows.length ? ' p1' : ''}${r.id === me ? ' me' : ''}`, style: { animationDelay: `${0.15 + i * 0.09}s` } },
               h('div', { class: 'pos' }, `${r.place}`),
-              avatar(col, 34, i, r.place === 1 ? 'o' : 'smile'),
-              h('div', {}, p?.name ?? '?', h('div', { class: 'tot' }, `Party ${p?.score ?? 0}`)),
+              h('div', { class: 'av' }, avatar(col, 34, i, r.place === 1 ? 'o' : 'smile'), r.place === 1 && first < rows.length ? h('span', { class: 'cr', html: CROWN }) : null),
+              h('div', {}, r.id === me ? `${p?.name ?? '?'} (you)` : p?.name ?? '?', h('div', { class: 'tot' }, `${p?.score ?? 0} party points`)),
               h('div', { class: 'pts' }, `+${r.points}`),
             );
           }),
