@@ -205,3 +205,9 @@ h3 { font-size: 15px; font-weight: 600; color: var(--soft); text-transform: uppe
   .games { grid-template-columns: 1fr 1fr 1fr; }
   .dock { margin-left: min(-18px, calc(300px - 50vw)); margin-right: min(-18px, calc(300px - 50vw)); }
 }
+
+/* a full-screen step on top of everything (iPhone hosting beta) */
+.overlay { position: fixed; inset: 0; z-index: 45; background: rgba(18, 7, 38, 0.97); display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 14px;
+  padding: calc(18px + var(--safe-t)) 22px calc(18px + var(--safe-b)); text-align: center; animation: fade 0.25s both; overflow-y: auto; }
+.overlay .qr { width: min(78vw, 320px); height: min(78vw, 320px); padding: 12px; }
+.beta { display: inline-block; font-size: 11px; font-weight: 700; letter-spacing: 1px; padding: 3px 8px; border-radius: 99px; background: var(--sun); color: #1b1030; vertical-align: middle; margin-left: 6px; }

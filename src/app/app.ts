@@ -16,6 +16,9 @@ import { qrSvg, wifiCode } from '../ui/qr.ts';
 import { ICON, avatar, h, sheet, toast } from './dom.ts';
 import { Hot, canHost, type RoomInfo } from './native.ts';
 import { Stage } from './stage.ts';
+import { addBots } from './demo.ts';
+import { PeerGuest, PeerHost } from '../net/peer.ts';
+import { allowCamera, scan, type Scanner } from '../ui/scan.ts';
 
 export type Mode = 'native' | 'guest' | 'web';
 
@@ -59,6 +62,8 @@ export class App {
   private lobbyView: { update(st: LobbyState): void } | null = null;
   private introTimer: ReturnType<typeof setInterval> | null = null;
   private joinOpen = true;
+  private peer: PeerHost | null = null;
+  private stopBots: (() => void) | null = null;
   private joinTouched = false;
 
   constructor(private mode: Mode) {
@@ -160,18 +165,218 @@ export class App {
     );
   }
 
-  /** A page opened outside a room (no hub behind it). */
+  /** A page opened outside a room (no hub behind it): join an iPhone host, host from this phone, or try with bots. */
   private landing(): void {
+    this.back.accent = '#FF4D6D';
+    this.back.hotties = true;
+    let f: HTMLInputElement;
+    const need = (run: () => void) => () => {
+      if (!this.takeName(f)) return;
+      this.sound.unlock();
+      this.sound.pop();
+      run();
+    };
+    f = this.nameField(need(() => this.joinWithCode()));
+    const wide = { minWidth: '260px' };
     this.show(
       h(
         'div',
         { class: 'center stagger' },
         this.hero(),
         h('p', { class: 'tag' }, 'Party games for phones in one room'),
-        h('div', { style: { height: '28px' } }),
-        h('div', { class: 'panel', style: { maxWidth: '360px', textAlign: 'left' } }, h('p', { class: 'sub' }, "To join a party, open your phone's camera and point it at the codes on the host's phone: first the Wi-Fi code, then the game code.")),
+        h('div', { style: { height: '26px' } }),
+        f,
+        h('div', { style: { height: '14px' } }),
+        h('div', { class: 'col', style: { alignItems: 'center' } },
+          h('button', { class: 'btn', style: wide, onclick: need(() => this.joinWithCode()) }, 'Join with a code'),
+          h('button', { class: 'btn ghost', style: wide, onclick: need(() => this.hostFromPhone()) }, 'Host from this phone', h('span', { class: 'beta' }, 'BETA')),
+          h('button', { class: 'btn ghost', style: wide, onclick: need(() => this.tryBots()) }, 'Try it with bots'),
+        ),
+        h('div', { style: { height: '18px' } }),
+        h('p', { class: 'small', style: { maxWidth: '320px' } },
+          location.hash === '#join'
+            ? "On the host's phone they tap Add a player. Tap Join with a code and point your camera at it."
+            : "Joining an Android host? Scan the codes on their phone with your camera app instead."),
       ),
       'landing',
+    );
+  }
+
+  /** Play against three bots on this screen: no network, nothing to set up. */
+  private tryBots(): void {
+    const room = new Room({ name: 'BOTS', games: GAMES });
+    this.room = room;
+    const local = new LocalHub();
+    room.attach(local.host());
+    room.run(60);
+    this.connect(() => local.client(), () => {
+      this.stopBots = addBots(local, 3);
+    });
+  }
+
+  // ---------------------------------------------------------------- iPhone hosting (beta): codes swapped by camera
+
+  private pageUrl(): string {
+    return `${location.origin}${location.pathname}#join`;
+  }
+
+  private hostFromPhone(): void {
+    if (typeof RTCPeerConnection === 'undefined' || !navigator.mediaDevices?.getUserMedia)
+      return this.problem('This browser cannot host', 'Hosting from a phone needs camera access and WebRTC, which Safari on iPhone and Chrome on Android have. This page must also be opened over https.', { label: 'Back', run: () => this.landing() });
+    const step = (n: string, ...kids: (Node | string)[]) => h('div', { class: 'panel', style: { textAlign: 'left' } }, h('p', { class: 'sub' }, h('span', { class: 'num' }, n), ...kids));
+    const go = async () => {
+      btn.disabled = true;
+      const ok = await allowCamera();
+      btn.disabled = false;
+      if (!ok) return toast("Hot needs the camera to scan each player's code. Allow it for this page and try again.", 5000);
+      this.startPeerRoom();
+    };
+    const btn = h('button', { class: 'btn go wide', onclick: () => void go() }, 'Allow camera and open the room');
+    this.show(
+      h(
+        'div',
+        { class: 'stagger' },
+        h('h2', {}, 'Host from this phone', h('span', { class: 'beta' }, 'BETA')),
+        h('p', { class: 'sub', style: { margin: '6px 0 14px' } }, 'Three steps, then you pick games as usual.'),
+        step('1', 'Turn on your hotspot. On iPhone: Settings, Personal Hotspot, Allow Others to Join.'),
+        step('2', 'Friends join your hotspot, then open Hot from the code you show them in the room.'),
+        step('3', 'For each friend, tap Add a player. They scan your code, then you scan theirs.'),
+        h('div', { class: 'note', style: { marginTop: '12px' } }, 'Keep this screen on and Hot open while you play. In this beta the room can drop if your screen locks.'),
+        h('div', { class: 'spacer' }),
+        h('div', { class: 'col' }, btn, h('button', { class: 'btn ghost wide', onclick: () => this.landing() }, 'Back')),
+      ),
+      'peer-setup',
+    );
+  }
+
+  private startPeerRoom(): void {
+    const room = new Room({ name: WORDS[Math.floor(Math.random() * WORDS.length)], games: GAMES });
+    this.room = room;
+    const local = new LocalHub();
+    room.attach(local.host());
+    room.run(60);
+    const peer = new PeerHost();
+    this.peer = peer;
+    this.connect(() => local.client(), () => room.attach(peer));
+  }
+
+  private peerPanel(): HTMLElement {
+    return h(
+      'div',
+      { class: 'panel join' },
+      h('h3', {}, 'Add players'),
+      h('div', { class: 'step' }, h('div', { class: 'qr', html: qrSvg(this.pageUrl()) }), h('p', { class: 'sub' }, 'Friends on your hotspot scan this with their camera to open Hot, then tap Join with a code.')),
+      h('button', { class: 'btn go wide', onclick: () => void this.invite() }, 'Add a player'),
+    );
+  }
+
+  private async invite(): Promise<void> {
+    const peer = this.peer;
+    if (!peer) return;
+    const ov = h('div', { class: 'overlay' }, h('div', { class: 'spin' }), h('p', { class: 'sub' }, 'Making a code…'));
+    document.body.append(ov);
+    let inv: { id: number; code: string };
+    try {
+      inv = await peer.invite();
+    } catch (e) {
+      ov.remove();
+      return toast(`Could not make a code: ${(e as Error).message}`, 5000);
+    }
+    let sc: Scanner | null = null;
+    const cancel = () => {
+      sc?.stop();
+      peer.drop(inv.id);
+      ov.remove();
+    };
+    const showCode = () =>
+      ov.replaceChildren(
+        h('h2', {}, 'Add a player'),
+        h('p', { class: 'sub' }, h('span', { class: 'num' }, '1'), 'Your friend taps Join with a code and scans this'),
+        h('div', { class: 'qr', html: qrSvg(inv.code) }),
+        h('button', { class: 'btn go', style: { minWidth: '260px' }, onclick: scanBack }, 'Next: scan their code'),
+        h('button', { class: 'btn ghost small', onclick: cancel }, 'Cancel'),
+      );
+    const scanBack = () => {
+      const box = h('div', { class: 'scan' });
+      ov.replaceChildren(
+        h('h2', {}, 'Scan their code'),
+        h('p', { class: 'sub' }, h('span', { class: 'num' }, '2'), 'Point your camera at the code on their phone'),
+        box,
+        h('button', { class: 'btn ghost small', onclick: () => (sc?.stop(), showCode()) }, 'Back'),
+      );
+      sc = scan(box, (code) => code.startsWith('G1|'));
+      sc.result.then(
+        async (code) => {
+          try {
+            await peer.accept(inv.id, code);
+            ov.remove();
+            this.sound.pop();
+            toast('Connecting…');
+            setTimeout(() => {
+              if (!peer.opened(inv.id)) {
+                peer.drop(inv.id);
+                toast('That player did not connect. Check they are on your hotspot, then tap Add a player again.', 6000);
+              }
+            }, 15000);
+          } catch (e) {
+            toast((e as Error).message, 4000);
+            showCode();
+          }
+        },
+        (e) => {
+          toast((e as Error).message, 5000);
+          showCode();
+        },
+      );
+    };
+    showCode();
+  }
+
+  /** A guest of an iPhone host: scan the host's code, show ours back, and join when the link opens. */
+  private joinWithCode(): void {
+    if (typeof RTCPeerConnection === 'undefined' || !navigator.mediaDevices?.getUserMedia)
+      return this.problem('This browser cannot join by code', 'Joining by code needs camera access and WebRTC, and the page must be opened over https.', { label: 'Back', run: () => this.landing() });
+    const box = h('div', { class: 'scan' });
+    let sc: Scanner | null = null;
+    this.show(
+      h(
+        'div',
+        { class: 'center stagger' },
+        h('h2', {}, "Scan the host's code"),
+        h('p', { class: 'sub', style: { maxWidth: '320px', margin: '8px 0 16px' } }, 'The host taps Add a player. Point your camera at the code on their phone.'),
+        box,
+        h('div', { style: { height: '16px' } }),
+        h('button', { class: 'btn ghost small', onclick: () => (sc?.stop(), this.landing()) }, 'Back'),
+      ),
+      'scan',
+    );
+    sc = scan(box, (code) => code.startsWith('H1|'));
+    sc.result.then(
+      async (code) => {
+        this.busy('Making your code…');
+        const tr = new PeerGuest();
+        let mine: string;
+        try {
+          mine = await tr.answer(code);
+        } catch (e) {
+          return this.problem('That code did not work', (e as Error).message, { label: 'Try again', run: () => this.joinWithCode() });
+        }
+        let first = true;
+        // A dropped link cannot be reopened without new codes, so later tries report the loss.
+        this.connect(() => (first ? ((first = false), tr) : { connect: (s) => void setTimeout(() => s.onClose(), 50), send() {}, close() {} }));
+        this.show(
+          h(
+            'div',
+            { class: 'center stagger' },
+            h('h2', {}, 'Show this to the host'),
+            h('p', { class: 'sub', style: { maxWidth: '320px', margin: '8px 0 16px' } }, 'They tap Next: scan their code and point their camera here.'),
+            h('div', { class: 'qr', style: { width: 'min(78vw, 320px)', height: 'min(78vw, 320px)', padding: '12px' }, html: qrSvg(mine) }),
+            h('p', { class: 'small', style: { marginTop: '14px' } }, 'You join the room as soon as they scan it.'),
+          ),
+          'answer',
+        );
+      },
+      (e) => this.problem('Camera needed', (e as Error).message, { label: 'Try again', run: () => this.joinWithCode() }),
     );
   }
 
@@ -222,17 +427,22 @@ export class App {
   private async closeRoom(): Promise<void> {
     this.client?.close();
     this.client = null;
+    this.stopBots?.();
+    this.stopBots = null;
     this.room?.close();
     this.room = null;
+    this.peer = null;
     this.stopStage();
     this.st = null;
-    try {
-      await Hot.stopRoom();
-      await Hot.keepAwake({ on: false });
-    } catch {
-      /* already stopped */
-    }
-    this.home();
+    if (this.mode === 'native') {
+      try {
+        await Hot.stopRoom();
+        await Hot.keepAwake({ on: false });
+      } catch {
+        /* already stopped */
+      }
+      this.home();
+    } else this.landing();
   }
 
   // ---------------------------------------------------------------- joining and the room's messages
@@ -345,7 +555,7 @@ export class App {
     const grid = h('div', { class: 'games' });
     const next = h('div');
     const dock = h('div', { class: 'dock col' });
-    const joinBox = host && this.info ? this.joinPanel(this.info) : null;
+    const joinBox = host && this.info ? this.joinPanel(this.info) : host && this.peer ? this.peerPanel() : null;
     const scoreNote = h('p', { class: 'small', style: { marginTop: '10px' } });
     const setJoin = (open: boolean) => {
       this.joinOpen = open;
@@ -353,7 +563,7 @@ export class App {
       if (joinToggle) joinToggle.textContent = open ? 'Hide join codes' : 'Show join codes';
     };
     const joinToggle =
-      host && this.info
+      joinBox
         ? h('button', { class: 'btn ghost small', style: { alignSelf: 'flex-start', margin: '10px 0 0' }, onclick: () => {
             this.joinTouched = true;
             setJoin(!this.joinOpen);
@@ -454,7 +664,7 @@ export class App {
         );
       }
       // Once friends are in, fold the codes away so the games are in reach (the button brings them back).
-      if (!this.joinTouched && online.length > 1 && this.joinOpen) {
+      if (this.info && !this.joinTouched && online.length > 1 && this.joinOpen) {
         this.joinTouched = true;
         setJoin(false);
       } else setJoin(this.joinOpen);

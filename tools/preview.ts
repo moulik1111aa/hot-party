@@ -12,7 +12,7 @@ const fontDir = require.resolve('@fontsource/fredoka/package.json').replace('pac
 for (const wt of [400, 500, 600, 700]) GlobalFonts.registerFromPath(`${fontDir}fredoka-latin-${wt}-normal.woff2`, 'Fredoka');
 
 const { GAMES } = await import('../src/games/index.ts');
-const { BOTS } = await import('./bots.ts');
+const { BOTS } = await import('../src/games/bots.ts');
 const { Room } = await import('../src/net/room.ts');
 const { LocalHub } = await import('../src/net/transport.ts');
 const { RoomClient } = await import('../src/net/client.ts');

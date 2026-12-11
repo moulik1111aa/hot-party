@@ -1,11 +1,11 @@
 // Simple bots for the preview tool and the tests: they play each game badly but legally.
-import type { ViewCtx } from '../src/games/api.ts';
+import type { ViewCtx } from './api.ts';
 const clamp = (x: number, a: number, b: number) => Math.max(a, Math.min(b, x));
-import { RUNES } from '../src/games/rune.ts';
-import { COLS, DIRS, dist, open } from '../src/games/whisper.ts';
-import { gateX, gateY } from '../src/games/spark.ts';
-import { PIV_Y } from '../src/games/pinball.ts';
-import { PER, slotOf } from '../src/games/mosaic.ts';
+import { RUNES } from './rune.ts';
+import { COLS, DIRS, dist, open } from './whisper.ts';
+import { gateX, gateY } from './spark.ts';
+import { PIV_Y } from './pinball.ts';
+import { PER, slotOf } from './mosaic.ts';
 
 export interface Bot {
   tick?(now: number, view: any): void;

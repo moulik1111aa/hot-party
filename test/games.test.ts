@@ -8,7 +8,7 @@ import { GAME_LIST } from '../src/games/index.ts';
 import { COLORS } from '../src/net/protocol.ts';
 import { Fx } from '../src/render/fx.ts';
 import { Sound } from '../src/ui/sound.ts';
-import { BOTS } from '../tools/bots.ts';
+import { BOTS } from '../src/games/bots.ts';
 
 const flush = async () => {
   for (let i = 0; i < 4; i++) await new Promise((r) => setImmediate(r));
