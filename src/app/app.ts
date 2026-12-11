@@ -1048,24 +1048,17 @@ export class App {
       return;
     }
     if (!this.corner) {
-      this.corner = h('div', { class: 'corner r' });
+      // One small pull tab on the right edge, so it never covers a game's scores or titles at the top.
+      this.corner = h('div', { class: 'corner tab' });
       document.body.append(this.corner);
     }
-    this.corner.replaceChildren(
-      h('button', { class: 'ic', 'aria-label': 'Sound', html: this.sound.muted ? ICON.mute : ICON.sound, onclick: () => this.toggleMute() }),
-      this.isHost
-        ? h('button', {
-            class: 'ic',
-            'aria-label': 'Game menu',
-            html: ICON.more,
-            onclick: () =>
-              sheet('This game', [
-                { label: 'Skip this game', run: () => this.client?.command({ do: 'skip' }) },
-                { label: 'Everyone back to the lobby', run: () => this.client?.command({ do: 'lobby' }) },
-              ]),
-          })
-        : '',
-    );
+    const open = () => {
+      const items: { label: string; kind?: string; run: () => void }[] = [{ label: this.sound.muted ? 'Turn sound on' : 'Turn sound off', run: () => this.toggleMute() }];
+      if (this.isHost)
+        items.push({ label: 'Skip this game', run: () => this.client?.command({ do: 'skip' }) }, { label: 'Everyone back to the lobby', run: () => this.client?.command({ do: 'lobby' }) });
+      sheet('This game', items);
+    };
+    this.corner.replaceChildren(h('button', { class: 'ic', 'aria-label': 'Game menu', html: ICON.more, onclick: open }));
   }
 
   /** The phone's back button (or swipe) should not drop anyone out of a party by accident. */

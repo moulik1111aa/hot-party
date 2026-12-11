@@ -1,7 +1,7 @@
 // Bloom Clash: a garden grid. Each wave everyone secretly plants up to three seeds; they all bloom at once
 // and spread to the empty tiles next to them. Clashes go sun > leaf > rain > sun. Most tiles wins.
 
-import { TAU, bg, blob, clamp, easeBack, glow, mix, rgba, rr, shade, stars, text, vignette, type C2D } from '../render/draw.ts';
+import { TAU, bg, blob, clamp, easeBack, glow, hash, mix, rgba, rr, shade, stars, text, vignette, type C2D } from '../render/draw.ts';
 import { rankByScore, type GameDef, type HostApi, type HostGame, type View, type ViewCtx, tieLine } from './api.ts';
 import { banner, playerById, pointer, scoreRow, timeBar } from './kit.ts';
 
@@ -307,7 +307,7 @@ class BloomView implements View {
     bg(c, w, h, '#2f6b4a', '#173d2c', '#08160f');
     stars(c, w, h, 14, t, 9);
     if (!s) return;
-    const n = s.n, cell = Math.floor(Math.min((w - 24) / n, (h - 260) / n)), gw = cell * n;
+    const n = s.n, cell = Math.floor(Math.min((w - 44) / n, (h - 260) / n)), gw = cell * n;
     const x0 = (w - gw) / 2, y0 = 70 + Math.max(0, (h - 260 - gw) / 2);
     this.geo = { x0, y0, cell, w, h };
     const now = ctx.clock();
@@ -316,9 +316,35 @@ class BloomView implements View {
     if (s.ph === 'plant') timeBar(c, w, (s.ends - now) / PLANT_MS, me.color);
 
     // soil
-    rr(c, x0 - 8, y0 - 8, gw + 16, gw + 16, 18);
+    // a wooden planter with grass growing around its rim
+    c.save();
+    c.shadowColor = 'rgba(0,0,0,.45)';
+    c.shadowBlur = 22;
+    c.shadowOffsetY = 10;
+    rr(c, x0 - 12, y0 - 12, gw + 24, gw + 24, 20);
+    c.fillStyle = '#7a4a24';
+    c.fill();
+    c.restore();
+    rr(c, x0 - 12, y0 - 12, gw + 24, gw + 24, 20);
+    c.strokeStyle = '#a8703c';
+    c.lineWidth = 2;
+    c.stroke();
+    rr(c, x0 - 6, y0 - 6, gw + 12, gw + 12, 16);
     c.fillStyle = '#3b2416';
     c.fill();
+    for (let k = 0; k < 46; k++) {
+      const side = k % 4, f = hash(k * 5 + 1), sway = Math.sin(t * 2 + k) * 2;
+      const gx = side < 2 ? x0 - 12 + f * (gw + 24) : side === 2 ? x0 - 12 : x0 + gw + 12;
+      const gy = side === 0 ? y0 - 12 : side === 1 ? y0 + gw + 12 : y0 - 12 + f * (gw + 24);
+      const len = 7 + hash(k * 3) * 8;
+      c.strokeStyle = k % 3 ? '#5fd38a' : '#3fae6a';
+      c.lineWidth = 2.2;
+      c.lineCap = 'round';
+      c.beginPath();
+      c.moveTo(gx, gy);
+      c.quadraticCurveTo(gx + sway, gy - len * 0.6, gx + sway * 1.8 + (hash(k) - 0.5) * 6, gy - len);
+      c.stroke();
+    }
     for (let i = 0; i < n * n; i++) {
       const x = x0 + (i % n) * cell, y = y0 + ((i / n) | 0) * cell, o = s.own[i];
       const pc = o >= 0 ? playerById(ctx, o).color : null;
@@ -329,6 +355,23 @@ class BloomView implements View {
       tg.addColorStop(1, pc ? shade(pc, -0.45) : '#4a3120');
       c.fillStyle = tg;
       c.fill();
+      if (!pc) {
+        // furrows and a pebble in bare soil
+        c.strokeStyle = 'rgba(30,16,8,.45)';
+        c.lineWidth = 1.5;
+        for (const fy of [0.38, 0.62]) {
+          c.beginPath();
+          c.moveTo(x + cell * 0.22, y + cell * fy);
+          c.quadraticCurveTo(x + cell * 0.5, y + cell * (fy + 0.06), x + cell * 0.78, y + cell * fy);
+          c.stroke();
+        }
+        if (hash(i + 3) > 0.6) {
+          c.fillStyle = 'rgba(200,180,150,.35)';
+          c.beginPath();
+          c.ellipse(x + cell * (0.25 + hash(i) * 0.5), y + cell * 0.8, cell * 0.06, cell * 0.04, 0, 0, TAU);
+          c.fill();
+        }
+      }
       if (pc) {
         c.strokeStyle = rgba('#ffffff', 0.25);
         c.lineWidth = 1;

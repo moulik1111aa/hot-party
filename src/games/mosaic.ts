@@ -2,7 +2,7 @@
 // across all of them. Drag tiles to swap them on your phone, or drag one off your screen's edge to slide
 // it onto your neighbour's. Tiles lock and glow when they're home. Finish before the clock does.
 
-import { TAU, clamp, easeOut, glow, hash, mix, rgba, rr, text, vignette, type C2D } from '../render/draw.ts';
+import { TAU, clamp, easeOut, glow, hash, mix, rgba, rr, stars, text, vignette, type C2D } from '../render/draw.ts';
 import { rng, type GameDef, type HostApi, type HostGame, type View, type ViewCtx } from './api.ts';
 import { banner, pointer, timeBar } from './kit.ts';
 
@@ -354,16 +354,29 @@ class MosaicView implements View {
     g0.addColorStop(1, '#0b0618');
     c.fillStyle = g0;
     c.fillRect(0, 0, w, h);
+    glow(c, w * 0.5, h * 0.18, w * 0.7, '#9B5DE5', 0.25);
+    stars(c, w, h * 0.5, 30, t, 11);
     this.ts = Math.min(w / TC, (h - 190) / TR);
     this.gy = Math.max(150, h - 40 - this.ts * TR);
     if (!s) return;
     const ts = this.ts, gy = this.gy, gx = (w - ts * TC) / 2;
     // the preview strip: the whole picture, with my part outlined
-    const ph = 46, pw = ph * ((n * TC) / TR), px = (w - Math.min(pw, w - 20)) / 2, pk = Math.min(pw, w - 20) / (n * TC);
+    const ph = clamp(gy - 58 - 58, 46, 190), pw = ph * ((n * TC) / TR), px = (w - Math.min(pw, w - 28)) / 2, pk = Math.min(pw, w - 28) / (n * TC);
+    const done = s.tiles.length ? s.done / s.tiles.length : 0;
+    glow(c, w / 2, 61 + (pk * TR) / 2, pk * n * TC * 0.6, '#FFD23F', 0.15 + done * 0.35);
     c.save();
-    rr(c, px - 3, 58, pk * n * TC + 6, pk * TR + 6, 8);
-    c.fillStyle = 'rgba(255,255,255,.12)';
+    c.shadowColor = 'rgba(0,0,0,.5)';
+    c.shadowBlur = 18;
+    c.shadowOffsetY = 6;
+    rr(c, px - 6, 55, pk * n * TC + 12, pk * TR + 12, 12);
+    c.fillStyle = '#2a1a4a';
     c.fill();
+    c.restore();
+    rr(c, px - 6, 55, pk * n * TC + 12, pk * TR + 12, 12);
+    c.strokeStyle = 'rgba(255,210,63,.6)';
+    c.lineWidth = 2;
+    c.stroke();
+    c.save();
     c.beginPath();
     c.rect(px, 61, pk * n * TC, pk * TR);
     c.clip();
@@ -374,13 +387,29 @@ class MosaicView implements View {
       picture(c, n, ctx.seed);
     }
     c.restore();
+    // everyone else's part dims a little, mine is outlined and pulses
+    for (let i = 0; i < n; i++) {
+      if (i === seat) continue;
+      c.fillStyle = 'rgba(10,6,24,.35)';
+      c.fillRect(px + i * TC * pk, 61, TC * pk, TR * pk);
+    }
     c.strokeStyle = '#fff';
-    c.lineWidth = 2;
+    c.lineWidth = 2.5 + Math.sin(t * 4) * 0.8;
     c.strokeRect(px + seat * TC * pk, 61, TC * pk, TR * pk);
+    // progress toward the whole picture
+    const by = 61 + pk * TR + 30, bw = Math.min(220, w - 80);
+    rr(c, w / 2 - bw / 2, by, bw, 6, 3);
+    c.fillStyle = 'rgba(255,255,255,.12)';
+    c.fill();
+    if (done > 0) {
+      rr(c, w / 2 - bw / 2, by, Math.max(6, bw * done), 6, 3);
+      c.fillStyle = '#FFD23F';
+      c.fill();
+    }
     timeBar(c, w, (s.ends - now) / Math.max(MIN_TIME, n * TIME_PER_PHONE), '#FFD23F');
     const total = s.tiles.length;
     text(c, `${s.done} of ${total} home`, w / 2, 30, 16, '#fff', { weight: 700 });
-    text(c, 'Your part of the picture', w / 2, 61 + pk * TR + 18, 11, 'rgba(255,255,255,.55)');
+    text(c, 'Your part is outlined. Swap tiles to finish it', w / 2, 61 + pk * TR + 18, 11, 'rgba(255,255,255,.6)');
     // tiles
     for (let k = 0; k < PER; k++) {
       const slot = seat * PER + k, tile = s.tiles[slot], { c: cc, r } = slotOf(slot);
