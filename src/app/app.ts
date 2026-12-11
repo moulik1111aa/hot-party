@@ -700,7 +700,7 @@ export class App {
       { class: 'tips' },
       h('p', {}, h('b', {}, 'Stay on this Wi-Fi. '), 'Phones may say it has no internet. On iPhone tap Use without internet if asked; on Android tap Stay connected.'),
       h('p', {}, h('b', {}, 'iPhone: '), 'open the page in Safari. Chrome on iPhone needs Settings, Chrome, Local Network turned on first.'),
-      h('p', {}, h('b', {}, 'Still blank? '), 'Turn mobile data off on the guest phone, then reload.'),
+      h('p', {}, h('b', {}, 'Page will not open? '), `On the guest phone open Wi-Fi settings, tap this network and find Router (iPhone) or Gateway (Android). Type that number then :${info.port} into the browser. Turning mobile data off can help too.`),
     );
     const panel = h('div', { class: 'panel join' });
     if (info.hotspot && info.ssid) {
