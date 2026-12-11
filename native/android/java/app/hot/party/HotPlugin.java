@@ -26,7 +26,13 @@ import java.io.InputStream;
 import java.net.Inet4Address;
 import java.net.InetAddress;
 import java.net.NetworkInterface;
+import com.getcapacitor.JSArray;
+
+import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Set;
 
 /**
  * Starts a room on this phone: a local-only hotspot (no internet is shared, Android picks the name and
@@ -44,6 +50,9 @@ public class HotPlugin extends Plugin {
     private HotHub hub;
     private WifiManager.LocalOnlyHotspotReservation reservation;
     private String ssid, pass;
+    /** Addresses this phone had before the hotspot started: the hotspot's is the one that appears after. */
+    private final Set<String> before = new HashSet<>();
+    private String apIp;
 
     @PluginMethod
     public void startRoom(PluginCall call) {
@@ -78,6 +87,9 @@ public class HotPlugin extends Plugin {
             return;
         }
         WifiManager wifi = (WifiManager) getContext().getApplicationContext().getSystemService(Context.WIFI_SERVICE);
+        before.clear();
+        for (String[] a : addresses()) before.add(a[0] + "/" + a[1]);
+        apIp = null;
         try {
             wifi.startLocalOnlyHotspot(new WifiManager.LocalOnlyHotspotCallback() {
                 @Override
@@ -91,6 +103,7 @@ public class HotPlugin extends Plugin {
                 @Override
                 public void onStopped() {
                     reservation = null;
+                    apIp = null;
                     notifyListeners("hotspot", new JSObject().put("on", false));
                 }
 
@@ -134,6 +147,7 @@ public class HotPlugin extends Plugin {
             o.put("pass", pass);
         }
         o.put("ip", address(hotspot));
+        o.put("all", allAddresses());
         o.put("port", hub.port());
         o.put("token", hub.hostToken());
         return o;
@@ -151,7 +165,11 @@ public class HotPlugin extends Plugin {
         o.put("room", hub != null);
         o.put("hotspot", reservation != null);
         o.put("guests", hub != null ? hub.guestCount() : 0);
-        if (hub != null) o.put("ip", address(reservation != null));
+        if (hub != null) {
+            o.put("ip", address(reservation != null));
+            o.put("port", hub.port());
+            o.put("all", allAddresses());
+        }
         call.resolve(o);
     }
 
@@ -202,25 +220,56 @@ public class HotPlugin extends Plugin {
         }
     }
 
-    /** This phone's address that other phones can reach: the hotspot's when it is on, else the Wi-Fi's. */
-    private static String address(boolean hotspot) {
-        String best = null;
+    /** Every IPv4 address on an interface that is up, as [interface, address]. */
+    private static List<String[]> addresses() {
+        List<String[]> out = new ArrayList<>();
         try {
             for (NetworkInterface ni : Collections.list(NetworkInterface.getNetworkInterfaces())) {
                 if (!ni.isUp() || ni.isLoopback()) continue;
-                String name = ni.getName();
-                for (InetAddress a : Collections.list(ni.getInetAddresses())) {
-                    if (!(a instanceof Inet4Address)) continue;
-                    String ip = a.getHostAddress();
-                    boolean ap = name.startsWith("ap") || name.startsWith("swlan") || name.startsWith("softap") || name.contains("wlan1");
-                    if (hotspot && ap) return ip;
-                    if (!hotspot && name.startsWith("wlan")) return ip;
-                    if (best == null && (ip.startsWith("192.168.") || ip.startsWith("10.") || ip.startsWith("172."))) best = ip;
-                }
+                for (InetAddress a : Collections.list(ni.getInetAddresses()))
+                    if (a instanceof Inet4Address) out.add(new String[] { ni.getName(), a.getHostAddress() });
             }
         } catch (Exception ignored) {
         }
-        return best;
+        return out;
+    }
+
+    /** Mobile data, VPN and other links that guests can never reach. */
+    private static boolean unreachable(String name) {
+        return name.startsWith("rmnet") || name.startsWith("ccmni") || name.startsWith("v4-") || name.startsWith("tun") || name.startsWith("dummy")
+                || name.startsWith("clat") || name.startsWith("ppp") || name.startsWith("seth") || name.startsWith("pdp") || name.startsWith("radio");
+    }
+
+    private static boolean looksLikeAp(String name) {
+        return name.startsWith("ap") || name.startsWith("swlan") || name.startsWith("softap") || name.startsWith("wlan1") || name.startsWith("wlan2") || name.contains("_br");
+    }
+
+    /** This phone's address that other phones can reach: the hotspot's when it is on, else the Wi-Fi's. */
+    private String address(boolean hotspot) {
+        List<String[]> all = addresses();
+        if (hotspot) {
+            if (apIp != null) for (String[] a : all) if (a[1].equals(apIp)) return apIp;
+            // 1. an address that appeared when the hotspot started
+            for (String[] a : all) if (!unreachable(a[0]) && !before.contains(a[0] + "/" + a[1])) return apIp = a[1];
+            // 2. an interface named like a hotspot
+            for (String[] a : all) if (looksLikeAp(a[0])) return apIp = a[1];
+        }
+        for (String[] a : all) if (a[0].startsWith("wlan") && !unreachable(a[0])) return a[1];
+        for (String[] a : all) if (!unreachable(a[0])) return a[1];
+        return all.isEmpty() ? null : all.get(0)[1];
+    }
+
+    /** Every address guests might try, hotspot first, for the host's "other addresses" list. */
+    private JSArray allAddresses() {
+        JSArray arr = new JSArray();
+        for (String[] a : addresses()) {
+            if (unreachable(a[0])) continue;
+            JSObject o = new JSObject();
+            o.put("iface", a[0]);
+            o.put("ip", a[1]);
+            arr.put(o);
+        }
+        return arr;
     }
 
     @Override

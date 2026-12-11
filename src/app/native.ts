@@ -9,12 +9,13 @@ export interface RoomInfo {
   ip: string;
   port: number;
   token: string;
+  all?: { iface: string; ip: string }[];
 }
 
 interface HotPlugin {
   startRoom(o: { hotspot: boolean }): Promise<RoomInfo>;
   stopRoom(): Promise<void>;
-  status(): Promise<{ room: boolean; hotspot: boolean; guests: number; ip: string }>;
+  status(): Promise<{ room: boolean; hotspot: boolean; guests: number; ip?: string; port?: number; all?: { iface: string; ip: string }[] }>;
   keepAwake(o: { on: boolean }): Promise<void>;
   addListener(ev: 'hotspot', f: (d: { on: boolean }) => void): Promise<PluginListenerHandle>;
 }

@@ -211,3 +211,15 @@ h3 { font-size: 15px; font-weight: 600; color: var(--soft); text-transform: uppe
   padding: calc(18px + var(--safe-t)) 22px calc(18px + var(--safe-b)); text-align: center; animation: fade 0.25s both; overflow-y: auto; }
 .overlay .qr { width: min(78vw, 320px); height: min(78vw, 320px); padding: 12px; }
 .beta { display: inline-block; font-size: 11px; font-weight: 700; letter-spacing: 1px; padding: 3px 8px; border-radius: 99px; background: var(--sun); color: #1b1030; vertical-align: middle; margin-left: 6px; }
+
+/* host's live room check and tips for guests */
+.tips { margin-top: 10px; display: grid; gap: 6px; font-size: 13px; line-height: 1.35; color: var(--faint); text-align: left; }
+.tips b { color: #fff; font-weight: 600; }
+.check { margin-top: 12px; padding: 10px 12px; border-radius: 16px; background: rgba(0, 0, 0, 0.22); display: grid; gap: 6px; text-align: left; font-size: 13px; }
+.chk { display: flex; align-items: center; gap: 8px; }
+.chk .lbl { color: var(--faint); min-width: 118px; }
+.chk .dot { width: 9px; height: 9px; border-radius: 50%; background: #8a83a8; flex: none; }
+.chk .dot.ok { background: #3ddc97; box-shadow: 0 0 8px #3ddc97; }
+.chk .dot.bad { background: #ff4d6d; box-shadow: 0 0 8px #ff4d6d; }
+.check details summary { cursor: pointer; margin-top: 2px; }
+.check details p { white-space: pre-line; margin-top: 6px; }

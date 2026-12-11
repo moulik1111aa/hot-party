@@ -695,10 +695,16 @@ export class App {
         h('div', { class: 'qr', html: qrSvg(url) }),
         h('div', {}, h('p', { class: 'sub' }, h('span', { class: 'num' }, String(n)), 'Scan to open Hot'), h('p', { class: 'big mono', style: { marginTop: '6px' } }, `${info.ip}:${info.port}`)),
       );
+    const tips = h(
+      'div',
+      { class: 'tips' },
+      h('p', {}, h('b', {}, 'Stay on this Wi-Fi. '), 'Phones may say it has no internet. On iPhone tap Use without internet if asked; on Android tap Stay connected.'),
+      h('p', {}, h('b', {}, 'iPhone: '), 'open the page in Safari. Chrome on iPhone needs Settings, Chrome, Local Network turned on first.'),
+      h('p', {}, h('b', {}, 'Still blank? '), 'Turn mobile data off on the guest phone, then reload.'),
+    );
+    const panel = h('div', { class: 'panel join' });
     if (info.hotspot && info.ssid) {
-      return h(
-        'div',
-        { class: 'panel join' },
+      panel.append(
         h('h3', {}, 'Friends join in two scans'),
         h(
           'div',
@@ -713,21 +719,62 @@ export class App {
           ),
         ),
         urlStep(2),
-        h('p', { class: 'small' }, 'Use the camera app on iPhone or Android. Phones may say this Wi-Fi has no internet: that is normal, stay connected.'),
+        tips,
       );
+    } else {
+      const why =
+        info.why === 'permission'
+          ? 'Hot needs the Nearby devices permission to start a hotspot. Allow it in Settings, Apps, Hot, Permissions, then close and reopen the room.'
+          : info.why === 'off'
+            ? "This phone's Wi-Fi is off, so Hot could not start its own hotspot."
+            : 'Android would not start a hotspot for Hot on this phone.';
+      panel.append(h('div', { class: 'note' }, `${why} You can still play: put everyone on the same Wi-Fi as this phone, or turn on this phone's hotspot in Settings and have friends join it. Then scan below.`), urlStep(1), tips);
     }
-    const why =
-      info.why === 'permission'
-        ? 'Hot needs the Nearby devices permission to start a hotspot. Allow it in Settings, Apps, Hot, Permissions, then close and reopen the room.'
-        : info.why === 'off'
-          ? "This phone's Wi-Fi is off, so Hot could not start its own hotspot."
-          : 'Android would not start a hotspot for Hot on this phone.';
-    return h(
-      'div',
-      { class: 'panel join' },
-      h('div', { class: 'note' }, `${why} You can still play: put everyone on the same Wi-Fi as this phone, or turn on this phone's hotspot in Settings and have friends join it. Then scan below.`),
-      urlStep(1),
-    );
+    panel.append(this.roomCheck(info, panel));
+    return panel;
+  }
+
+  /** A live check of the room on the host: hotspot, the server answering on the address in the code, and who is connected. */
+  private roomCheck(info: RoomInfo, panel: HTMLElement): HTMLElement {
+    const line = (label: string) => {
+      const dot = h('span', { class: 'dot' }), val = h('span', {}, '…');
+      return { el: h('div', { class: 'chk' }, dot, h('span', { class: 'lbl' }, label), val), set: (ok: boolean | null, v: string) => ((dot.className = `dot ${ok === null ? '' : ok ? 'ok' : 'bad'}`), (val.textContent = v)) };
+    };
+    const hs = line('Hotspot'), sv = line('Room server'), gs = line('Friends connected');
+    const other = h('p', { class: 'small mono' });
+    const box = h('div', { class: 'check' }, hs.el, sv.el, gs.el, h('details', {}, h('summary', { class: 'small' }, 'Other addresses to type'), other));
+    const tick = async () => {
+      if (!box.isConnected) return clearInterval(timer);
+      try {
+        const st = await Hot.status();
+        hs.set(st.hotspot, st.hotspot ? `On, ${info.ssid ?? ''}` : info.hotspot ? 'Stopped. Close and reopen the room' : 'Off');
+        gs.set(st.guests > 0 ? true : null, String(st.guests));
+        const all = (st.all ?? info.all ?? []).map((a) => `${a.ip}:${info.port}  (${a.iface})`);
+        other.textContent = all.length ? all.join('\n') : 'None found';
+        if (st.ip && st.ip !== info.ip) {
+          // the hotspot's address changed or showed up late: redraw the codes with the new one
+          info.ip = st.ip;
+          if (this.info) this.info.ip = st.ip;
+          panel.replaceWith(this.joinPanel(info));
+          return clearInterval(timer);
+        }
+      } catch {
+        /* status not available */
+      }
+      // ask our own server on the address in the code, the way a guest would
+      const ctl = new AbortController(), to = setTimeout(() => ctl.abort(), 2500);
+      try {
+        await fetch(`http://${info.ip}:${info.port}/hub.json`, { mode: 'no-cors', cache: 'no-store', signal: ctl.signal });
+        sv.set(true, `Answering at ${info.ip}:${info.port}`);
+      } catch {
+        sv.set(false, `Not answering at ${info.ip}:${info.port}`);
+      } finally {
+        clearTimeout(to);
+      }
+    };
+    const timer = setInterval(() => void tick(), 3000);
+    setTimeout(() => void tick(), 300);
+    return box;
   }
 
   private gameIcon(g: GameDef, i: number): HTMLCanvasElement {
