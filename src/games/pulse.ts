@@ -85,9 +85,11 @@ class PulseHost implements HostGame {
       if (this.bidding.size === 1 && now - this.since >= MIN_HOLD) this.award([...this.bidding][0], now);
       else if (this.bidding.size === 0) this.award(-1, now);
     } else if (this.ph === 'won' && now >= this.ends) {
-      this.lot++;
-      if (this.lot >= LOTS) this.finished = true;
-      else this.startLot(now);
+      if (this.lot + 1 >= LOTS) this.finished = true; // stay on the last lot so snapshots stay valid
+      else {
+        this.lot++;
+        this.startLot(now);
+      }
     }
   }
 
