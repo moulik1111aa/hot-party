@@ -57,7 +57,39 @@ jobs:
           git add Hot.apk BUILD.txt
           git -c user.name="hot-build" -c user.email="actions@users.noreply.github.com" commit -qm "Hot debug APK from ${GITHUB_SHA}"
           git push -f "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${GITHUB_REPOSITORY}.git" apk
+      - name: Publish the APK as the latest GitHub release (download link that stays the same)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          gh release delete hot-latest --cleanup-tag -y || true
+          gh release create hot-latest out/Hot.apk --target "${GITHUB_SHA}" --latest \
+            --title "Hot (latest build)" \
+            --notes "Test build of Hot for Android, built from ${GITHUB_SHA::7} on $(date -u '+%Y-%m-%d %H:%M UTC'). Download Hot.apk below. Signed with a throwaway test key, so Android may warn before installing."
       - uses: actions/upload-artifact@v4
         with:
           name: Hot-debug-apk
           path: out/Hot.apk
+
+  screens:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+      - name: Phone-size screenshots in the runner's Chrome
+        run: node tools/cdp-shots.mjs dist shots
+      - name: Publish the screenshots to the screens branch
+        if: always()
+        run: |
+          cd shots
+          echo "Built from ${GITHUB_SHA} on $(date -u +%Y-%m-%dT%H:%MZ)" > BUILD.txt
+          git init -q
+          git checkout -q -b screens
+          git add .
+          git -c user.name="hot-build" -c user.email="actions@users.noreply.github.com" commit -qm "Screens from ${GITHUB_SHA}"
+          git push -f "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${GITHUB_REPOSITORY}.git" screens

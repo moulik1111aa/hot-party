@@ -28,4 +28,8 @@ function fonts(): Promise<unknown> {
   return Promise.race([all, new Promise((r) => setTimeout(r, 1500))]).catch(() => {});
 }
 
-void Promise.all([detect(), fonts()]).then(([m]) => new App(m));
+void Promise.all([detect(), fonts()]).then(([m]) => {
+  const app = new App(m);
+  // Screenshot runs (tools/cdp-shots.mjs) drive the app from outside; nothing else uses this.
+  if (location.hash.startsWith('#shot')) (globalThis as unknown as { hot: App }).hot = app;
+});
