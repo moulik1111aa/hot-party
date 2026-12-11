@@ -1,0 +1,446 @@
+// Edge Pinball (table mode): phones side by side make one wide pinball table. Your phone holds your
+// two flippers and your drain. Balls roll from screen to screen; let one through your flippers and
+// you lose a life. Bumpers fire them across onto your rivals. Last phone standing wins.
+
+import { TAU, bg, clamp, glow, rgba, rr, shade, text, vignette, type C2D } from '../render/draw.ts';
+import { type GameDef, type HostApi, type HostGame, type Rank, type View, type ViewCtx } from './api.ts';
+import { DELAY, Interp, banner, lerpById, playerById, pointer, timeBar } from './kit.ts';
+
+export const H = 2, BALL = 0.045;
+const LIVES = 5, ROUND_MS = 100000, G = 1.7, MAXV = 3.6, FLEN = 0.24, FTHICK = 0.032, FSPEED = 20;
+const DOWN = 0.5, UP = -0.42;
+export const PIV_Y = 1.72;
+export const BUMPERS = [[0.28, 0.55, 0.08], [0.72, 0.55, 0.08], [0.5, 0.98, 0.085]] as const;
+const GUIDE_Y = 1.36;
+
+interface Ball { id: number; x: number; y: number; vx: number; vy: number }
+interface Flip { a: number; w: number; up: boolean }
+interface Snap { ends: number; balls: { id: number; x: number; y: number }[]; fl: number[]; lives: number[]; hit: number[]; over: number }
+
+/** Closest point on segment ab to p, with the parameter along it. */
+function closest(px: number, py: number, ax: number, ay: number, bx: number, by: number) {
+  const dx = bx - ax, dy = by - ay, k = clamp(((px - ax) * dx + (py - ay) * dy) / (dx * dx + dy * dy || 1), 0, 1);
+  return { x: ax + dx * k, y: ay + dy * k, k };
+}
+/** Bounce ball b off a segment of thickness r; vel is the wall's own velocity at the contact (for flippers). */
+function hitSeg(b: Ball, ax: number, ay: number, bx: number, by: number, r: number, e: number, vel?: (x: number, y: number) => [number, number]): boolean {
+  const c = closest(b.x, b.y, ax, ay, bx, by), dx = b.x - c.x, dy = b.y - c.y, d = Math.hypot(dx, dy), min = r + BALL;
+  if (d >= min || d < 1e-6) return false;
+  const nx = dx / d, ny = dy / d;
+  b.x = c.x + nx * min;
+  b.y = c.y + ny * min;
+  const [wx, wy] = vel ? vel(c.x, c.y) : [0, 0];
+  const rvx = b.vx - wx, rvy = b.vy - wy, vn = rvx * nx + rvy * ny;
+  if (vn < 0) {
+    b.vx -= (1 + e) * vn * nx;
+    b.vy -= (1 + e) * vn * ny;
+  }
+  return true;
+}
+
+export function flipperEnds(i: number, side: 0 | 1, a: number): [number, number, number, number] {
+  const px = i + (side ? 0.8 : 0.2), dir = side ? -1 : 1, ang = side ? Math.PI - a : a;
+  void dir;
+  return [px, PIV_Y, px + Math.cos(ang) * FLEN, PIV_Y + Math.sin(ang) * FLEN];
+}
+
+class PinballHost implements HostGame {
+  private api!: HostApi;
+  private players: number[] = [];
+  private n = 0;
+  private balls: Ball[] = [];
+  private bid = 0;
+  private flips: Flip[][] = [];
+  private lives: number[] = [];
+  private hitAt: number[] = [];
+  private respawn: number[] = [];
+  private ends = 0;
+  private overAt = 0;
+  private finished = false;
+  private outOrder: number[] = [];
+
+  init(players: number[], _seed: number, api: HostApi): void {
+    this.api = api;
+    this.players = players;
+    this.n = players.length;
+    this.flips = players.map(() => [{ a: DOWN, w: 0, up: false }, { a: DOWN, w: 0, up: false }]);
+    this.lives = players.map(() => LIVES);
+    this.hitAt = this.n === 0 ? [] : Array(this.n * BUMPERS.length).fill(0);
+    const now = api.now();
+    const nBalls = this.n <= 2 ? 1 : 2;
+    for (let i = 0; i < nBalls; i++) this.respawn.push(now + 1500 + i * 2500);
+    this.ends = now + ROUND_MS;
+  }
+
+  input(pid: number, d: unknown): void {
+    const i = this.players.indexOf(pid), m = d as { L?: boolean; R?: boolean };
+    if (i < 0 || !m || this.lives[i] <= 0) return;
+    if (typeof m.L === 'boolean') this.flips[i][0].up = m.L;
+    if (typeof m.R === 'boolean') this.flips[i][1].up = m.R;
+  }
+
+  private spawn(): void {
+    // drop from the top of the phone with the most lives left, so it goes to whoever is doing best
+    const alive = this.lives.map((l, i) => [l, i]).filter(([l]) => l > 0).sort((a, b) => b[0] - a[0]);
+    const i = alive.length ? alive[0][1] : 0;
+    const dir = Math.random() < 0.5 ? -1 : 1;
+    this.balls.push({ id: ++this.bid, x: i + 0.5, y: 0.12, vx: dir * (0.5 + Math.random() * 0.6), vy: 0.2 });
+    this.api.emit({ e: 'spawn', i });
+  }
+
+  tick(dt: number, now: number): void {
+    if (this.finished) return;
+    if (this.overAt) {
+      if (now >= this.overAt) this.finished = true;
+      return;
+    }
+    const alive = this.lives.filter((l) => l > 0).length;
+    if (alive <= 1 || now >= this.ends) {
+      this.overAt = now + 2200;
+      this.api.emit({ e: 'over' });
+      return;
+    }
+    this.respawn = this.respawn.filter((t) => {
+      if (now < t) return true;
+      this.spawn();
+      return false;
+    });
+    // flippers swing toward their target angle
+    for (const pair of this.flips)
+      for (const f of pair) {
+        const target = f.up ? UP : DOWN, prev = f.a;
+        f.a = f.a + clamp(target - f.a, -FSPEED * dt, FSPEED * dt);
+        f.w = (f.a - prev) / dt;
+      }
+    const steps = 8, h = dt / steps;
+    for (let s = 0; s < steps; s++) {
+      for (let bi = this.balls.length - 1; bi >= 0; bi--) {
+        const b = this.balls[bi];
+        b.vy += G * h;
+        const sp = Math.hypot(b.vx, b.vy);
+        if (sp > MAXV) {
+          b.vx *= MAXV / sp;
+          b.vy *= MAXV / sp;
+        }
+        b.x += b.vx * h;
+        b.y += b.vy * h;
+        // outer walls and ceiling
+        if (b.x < BALL) {
+          b.x = BALL;
+          b.vx = Math.abs(b.vx) * 0.85;
+        }
+        if (b.x > this.n - BALL) {
+          b.x = this.n - BALL;
+          b.vx = -Math.abs(b.vx) * 0.85;
+        }
+        if (b.y < BALL) {
+          b.y = BALL;
+          b.vy = Math.abs(b.vy) * 0.8;
+        }
+        const i = clamp(Math.floor(b.x), 0, this.n - 1);
+        for (const j of [i - 1, i, i + 1]) {
+          if (j < 0 || j >= this.n) continue;
+          // guide rails down to each flipper
+          hitSeg(b, j, GUIDE_Y, j + 0.2, PIV_Y - 0.01, 0.012, 0.3);
+          hitSeg(b, j + 1, GUIDE_Y, j + 0.8, PIV_Y - 0.01, 0.012, 0.3);
+          // a knocked-out phone gets a wall across its drain
+          if (this.lives[j] <= 0) hitSeg(b, j + 0.2, PIV_Y, j + 0.8, PIV_Y, 0.02, 0.6);
+          BUMPERS.forEach(([bx, by, r], k) => {
+            const dx = b.x - (j + bx), dy = b.y - by, d = Math.hypot(dx, dy);
+            if (d < r + BALL && d > 1e-6) {
+              const nx = dx / d, ny = dy / d;
+              b.x = j + bx + nx * (r + BALL);
+              b.y = by + ny * (r + BALL);
+              const vn = b.vx * nx + b.vy * ny;
+              const out = Math.max(1.9, -vn * 1.1);
+              b.vx += (-vn + out) * nx;
+              b.vy += (-vn + out) * ny;
+              const key = j * BUMPERS.length + k;
+              if (now - this.hitAt[key] > 120) this.api.emit({ e: 'bump', i: j, k });
+              this.hitAt[key] = now;
+            }
+          });
+          if (this.lives[j] > 0)
+            for (const side of [0, 1] as const) {
+              const f = this.flips[j][side], [ax, ay, ex, ey] = flipperEnds(j, side, f.a), w = side ? -f.w : f.w;
+              const hit = hitSeg(b, ax, ay, ex, ey, FTHICK, 0.35, (x, y) => [-(y - ay) * w, (x - ax) * w]);
+              if (hit && Math.abs(f.w) > 4) this.api.emit({ e: 'flip', i: j });
+            }
+        }
+        // drained
+        if (b.y > H + 0.08) {
+          this.balls.splice(bi, 1);
+          const k = clamp(Math.floor(b.x), 0, this.n - 1);
+          if (this.lives[k] > 0) {
+            this.lives[k]--;
+            if (this.lives[k] === 0) this.outOrder.push(k);
+          }
+          this.api.emit({ e: 'drain', i: k, lives: this.lives[k], x: b.x - k });
+          this.respawn.push(now + 1200);
+        }
+      }
+    }
+  }
+
+  snapshot(): Snap {
+    const now = this.api.now();
+    return {
+      ends: this.ends,
+      balls: this.balls.map((b) => ({ id: b.id, x: Math.round(b.x * 1000) / 1000, y: Math.round(b.y * 1000) / 1000 })),
+      fl: this.flips.flatMap((p) => p.map((f) => Math.round(f.a * 100) / 100)),
+      lives: this.lives,
+      hit: this.hitAt.map((t) => (now - t < 200 ? 1 : 0)),
+      over: this.overAt ? 1 : 0,
+    };
+  }
+
+  done() {
+    if (!this.finished) return null;
+    // most lives first; among the knocked out, the later one ranks higher
+    const order = this.players.map((id, i) => ({ id, i, l: this.lives[i], out: this.outOrder.indexOf(i) }));
+    order.sort((a, b) => b.l - a.l || b.out - a.out);
+    const pts = [10, 6, 3, 1], ranks: Rank[] = [];
+    let place = 0, prev = '';
+    order.forEach((o, k) => {
+      const key = `${o.l}:${o.l > 0 ? 0 : o.out}`;
+      if (key !== prev) place = k + 1;
+      prev = key;
+      ranks.push({ id: o.id, place, points: pts[place - 1] ?? 1 });
+    });
+    return { ranks, line: `${this.api.name(order[0].id)} kept the table, with ${order[0].l} lives left` };
+  }
+}
+
+class PinballView implements View {
+  private ctx!: ViewCtx;
+  private interp = new Interp<Snap>();
+  s: Snap | null = null;
+  private off: () => void = () => {};
+  private t = 0;
+  private w = 360;
+  private h = 720;
+  private L = new Set<number>();
+  private R = new Set<number>();
+  private bannerText = '';
+  private bannerAt = -9;
+  private bumpFlash = new Map<number, number>();
+  private sx = 1;
+  private sy = 1;
+  private oy = 0;
+
+  mount(canvas: HTMLCanvasElement, ctx: ViewCtx): void {
+    this.ctx = ctx;
+    this.bannerText = `You are phone ${ctx.seat + 1}`;
+    this.bannerAt = 0;
+    const set = () => ctx.send({ L: this.L.size > 0, R: this.R.size > 0 });
+    this.off = pointer(canvas, {
+      down: (x, _y, id) => {
+        (x < this.w / 2 ? this.L : this.R).add(id);
+        set();
+        ctx.sound.tap();
+        ctx.sound.buzz(10);
+      },
+      up: (_x, _y, id) => {
+        this.L.delete(id);
+        this.R.delete(id);
+        set();
+      },
+    });
+  }
+  unmount(): void {
+    this.off();
+  }
+
+  snap(d: unknown, at: number): void {
+    this.interp.push(d as Snap, at);
+    this.s = d as Snap;
+  }
+
+  ev(d: unknown): void {
+    const e = d as { e: string; i: number; k: number; lives: number; x: number };
+    const { ctx } = this, mine = e.i === ctx.seat;
+    if (e.e === 'bump') {
+      this.bumpFlash.set(e.k, this.t);
+      if (mine) {
+        const [bx, by] = BUMPERS[e.k];
+        ctx.fx.burst(bx * this.sx, this.oy + by * this.sy, '#00F5D4', 10, 200);
+        ctx.sound.bounce();
+      }
+    } else if (e.e === 'flip' && mine) ctx.sound.hit();
+    else if (e.e === 'drain') {
+      const pl = playerById(ctx, ctx.players[e.i].id);
+      if (mine) {
+        ctx.fx.shake(14);
+        ctx.fx.flash('#FF4D6D', 0.35);
+        ctx.sound.lose();
+        ctx.sound.buzz(150);
+        this.bannerText = e.lives > 0 ? `Drained! ${e.lives} left` : 'Knocked out';
+      } else {
+        ctx.sound.coin();
+        this.bannerText = e.lives > 0 ? `${pl.name} drained one` : `${pl.name} is out`;
+      }
+      this.bannerAt = this.t;
+    } else if (e.e === 'spawn' && mine) ctx.sound.whoosh();
+    else if (e.e === 'over') ctx.sound.win();
+  }
+
+  frame(c: C2D, w: number, h: number, t: number, dt: number): void {
+    this.t = t;
+    this.w = w;
+    this.h = h;
+    const { ctx } = this, s = this.s, seat = ctx.seat, n = ctx.players.length, me = playerById(ctx, ctx.me), now = ctx.clock();
+    bg(c, w, h, '#14284d', '#0b1530', '#04060f');
+    this.sx = w;
+    this.sy = Math.min(w, (h - 70) / H);
+    this.oy = h - this.sy * H;
+    const X = (x: number) => (x - seat) * this.sx, Y = (y: number) => this.oy + y * this.sy;
+    // table grid
+    c.strokeStyle = 'rgba(76,201,240,.06)';
+    c.lineWidth = 1;
+    for (let g = 0; g <= 10; g++) {
+      c.beginPath();
+      c.moveTo((g / 10) * w, this.oy);
+      c.lineTo((g / 10) * w, h);
+      c.stroke();
+    }
+    for (let g = 0; g <= 20; g++) {
+      c.beginPath();
+      c.moveTo(0, Y(g / 10));
+      c.lineTo(w, Y(g / 10));
+      c.stroke();
+    }
+    if (!s) return;
+    const alive = s.lives[seat] > 0;
+    // my drain glows in my colour
+    const dg = c.createLinearGradient(0, Y(PIV_Y), 0, h);
+    dg.addColorStop(0, rgba(me.color, 0));
+    dg.addColorStop(1, rgba(me.color, alive ? 0.45 : 0.1));
+    c.fillStyle = dg;
+    c.fillRect(X(seat + 0.2), Y(PIV_Y), this.sx * 0.6, h - Y(PIV_Y));
+    // rails
+    const rail = (ax: number, ay: number, bx: number, by: number, col = '#4CC9F0') => {
+      c.save();
+      c.shadowColor = col;
+      c.shadowBlur = 12;
+      c.strokeStyle = col;
+      c.lineWidth = 5;
+      c.lineCap = 'round';
+      c.beginPath();
+      c.moveTo(X(ax), Y(ay));
+      c.lineTo(X(bx), Y(by));
+      c.stroke();
+      c.restore();
+    };
+    rail(seat, GUIDE_Y, seat + 0.2, PIV_Y);
+    rail(seat + 1, GUIDE_Y, seat + 0.8, PIV_Y);
+    if (seat === 0) rail(0, 0, 0, GUIDE_Y, '#9B5DE5');
+    if (seat === n - 1) rail(n, 0, n, GUIDE_Y, '#9B5DE5');
+    rail(seat, 0, seat + 1, 0, '#9B5DE5');
+    if (!alive) rail(seat + 0.2, PIV_Y, seat + 0.8, PIV_Y, '#888');
+    // bumpers
+    BUMPERS.forEach(([bx, by, r], k) => {
+      const lit = s.hit[seat * BUMPERS.length + k] || t - (this.bumpFlash.get(k) ?? -9) < 0.15;
+      const x = X(seat + bx), y = Y(by), R = r * this.sx;
+      glow(c, x, y, R * (lit ? 3 : 2), '#00F5D4', lit ? 0.9 : 0.35);
+      const g = c.createRadialGradient(x - R * 0.3, y - R * 0.3, 2, x, y, R);
+      g.addColorStop(0, lit ? '#ffffff' : '#7ff8e7');
+      g.addColorStop(1, '#0a8f80');
+      c.fillStyle = g;
+      c.beginPath();
+      c.arc(x, y, R * (lit ? 1.1 : 1), 0, TAU);
+      c.fill();
+      c.strokeStyle = '#fff';
+      c.lineWidth = 3;
+      c.beginPath();
+      c.arc(x, y, R * 0.62, 0, TAU);
+      c.stroke();
+    });
+    // flippers (mine, plus a peek at the neighbours' edges isn't needed: they're off screen)
+    if (alive)
+      for (const side of [0, 1] as const) {
+        const a = s.fl[seat * 2 + side], [ax, ay, ex, ey] = flipperEnds(seat, side, a);
+        c.save();
+        c.shadowColor = me.color;
+        c.shadowBlur = 16;
+        c.strokeStyle = me.color;
+        c.lineWidth = FTHICK * 2 * this.sx;
+        c.lineCap = 'round';
+        c.beginPath();
+        c.moveTo(X(ax), Y(ay));
+        c.lineTo(X(ex), Y(ey));
+        c.stroke();
+        c.restore();
+        c.fillStyle = shade(me.color, 0.4);
+        c.beginPath();
+        c.arc(X(ax), Y(ay), FTHICK * this.sx * 0.7, 0, TAU);
+        c.fill();
+      }
+    // balls
+    const it = this.interp.at(now - DELAY);
+    if (it) {
+      const balls = lerpById(it.a.balls, it.b.balls, clamp(it.k, 0, 1.4), ['x', 'y']);
+      for (const b of balls) {
+        if (b.x < seat - 0.1 || b.x > seat + 1.1) continue;
+        const x = X(b.x), y = Y(b.y), R = BALL * this.sx;
+        glow(c, x, y, R * 3, '#ffffff', 0.35);
+        const g = c.createRadialGradient(x - R * 0.35, y - R * 0.4, 1, x, y, R);
+        g.addColorStop(0, '#ffffff');
+        g.addColorStop(0.5, '#cfd8e6');
+        g.addColorStop(1, '#5d6b82');
+        c.fillStyle = g;
+        c.beginPath();
+        c.arc(x, y, R, 0, TAU);
+        c.fill();
+      }
+      // balls about to arrive from a neighbour
+      for (const b of balls) {
+        const off = b.x < seat ? seat - b.x : b.x > seat + 1 ? b.x - seat - 1 : 0;
+        if (off > 0 && off < 0.6) glow(c, b.x < seat ? 0 : w, Y(b.y), 40 * (1 - off / 0.6), '#ffffff', 0.5);
+      }
+    }
+    // HUD: everyone's lives
+    timeBar(c, w, (s.ends - now) / ROUND_MS, '#4CC9F0');
+    ctx.players.forEach((p, i) => {
+      const cw = w / n, x = cw * i + cw / 2, pl = playerById(ctx, p.id), mine = i === seat;
+      if (mine) {
+        rr(c, x - cw / 2 + 3, 10, cw - 6, 46, 12);
+        c.fillStyle = rgba(pl.color, 0.2);
+        c.fill();
+      }
+      text(c, pl.name, x, 24, 12, s.lives[i] > 0 ? '#fff' : 'rgba(255,255,255,.35)', { weight: mine ? 700 : 500, max: cw - 8 });
+      for (let k = 0; k < LIVES; k++) {
+        c.fillStyle = k < s.lives[i] ? pl.color : 'rgba(255,255,255,.12)';
+        c.beginPath();
+        c.arc(x + (k - (LIVES - 1) / 2) * 11, 44, 4, 0, TAU);
+        c.fill();
+      }
+    });
+    if (seat > 0) text(c, '‹', 8, Y(0.3), 22, 'rgba(255,255,255,.3)', { align: 'left' });
+    if (seat < n - 1) text(c, '›', w - 8, Y(0.3), 22, 'rgba(255,255,255,.3)', { align: 'right' });
+    if (alive) {
+      c.fillStyle = this.L.size ? 'rgba(255,255,255,.08)' : 'rgba(0,0,0,0)';
+      c.fillRect(0, Y(PIV_Y) - 40, w / 2, h);
+      c.fillStyle = this.R.size ? 'rgba(255,255,255,.08)' : 'rgba(0,0,0,0)';
+      c.fillRect(w / 2, Y(PIV_Y) - 40, w / 2, h);
+      text(c, 'tap left', w * 0.25, h - 16, 11, 'rgba(255,255,255,.35)');
+      text(c, 'tap right', w * 0.75, h - 16, 11, 'rgba(255,255,255,.35)');
+    } else text(c, 'Knocked out: watch the others', w / 2, Y(1.2), 16, '#fff', { weight: 600, shadow: true });
+    vignette(c, w, h, 0.35);
+    banner(c, w, Y(0.75) * 2, this.bannerText, (t - this.bannerAt) / 1.4, '#fff', 28);
+    void dt;
+  }
+}
+
+export const edgePinball: GameDef = {
+  id: 'pinball',
+  name: 'Edge Pinball',
+  min: 2,
+  max: 4,
+  kind: 'Table versus',
+  blurb: 'Phones side by side make one table. Your phone holds your flippers and your drain.',
+  how: ['Lay the phones in a row, in the seat order shown', 'Tap the left or right half to flip. Balls roll between phones', 'Let one through and you lose a life. Last one standing wins'],
+  accent: '#00F5D4',
+  table: true,
+  host: () => new PinballHost(),
+  view: () => new PinballView(),
+};

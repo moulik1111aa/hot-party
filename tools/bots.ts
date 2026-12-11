@@ -1,6 +1,11 @@
 // Simple bots for the preview tool and the tests: they play each game badly but legally.
 import type { ViewCtx } from '../src/games/api.ts';
+const clamp = (x: number, a: number, b: number) => Math.max(a, Math.min(b, x));
 import { RUNES } from '../src/games/rune.ts';
+import { COLS, DIRS, dist, open } from '../src/games/whisper.ts';
+import { gateX, gateY } from '../src/games/spark.ts';
+import { PIV_Y } from '../src/games/pinball.ts';
+import { PER, slotOf } from '../src/games/mosaic.ts';
 
 export interface Bot {
   tick?(now: number, view: any): void;
@@ -8,6 +13,105 @@ export interface Bot {
 }
 
 export const BOTS: Record<string, (ctx: ViewCtx) => Bot> = {
+  mosaic: (ctx) => {
+    let last = 0;
+    return {
+      tick(now, view) {
+        const s = view.s;
+        if (!s || now - last < 700 + Math.random() * 600) return;
+        last = now;
+        const seat = ctx.seat, mine = Array.from({ length: PER }, (_, k) => seat * PER + k).filter((sl) => s.tiles[sl] !== sl);
+        // a tile of mine that belongs here: put it home
+        for (const sl of mine) {
+          const tile = s.tiles[sl];
+          if (slotOf(tile).p === seat && s.tiles[tile] !== tile) return ctx.send({ swap: [sl, tile] });
+        }
+        // a tile that belongs elsewhere: pass it toward its phone
+        for (const sl of mine) {
+          const tp = slotOf(s.tiles[sl]).p;
+          if (tp === seat) continue;
+          return ctx.send({ give: [sl, tp > seat ? 1 : -1, slotOf(sl).r] });
+        }
+      },
+    };
+  },
+  pinball: (ctx) => {
+    let upUntil = [0, 0], sent = [false, false];
+    const skill = 0.6 + Math.random() * 0.35;
+    return {
+      tick(now, view) {
+        const s = view.s;
+        if (!s) return;
+        for (const b of s.balls) {
+          for (const side of [0, 1]) {
+            const px = ctx.seat + (side ? 0.8 : 0.2) + (side ? -0.12 : 0.12);
+            if (Math.abs(b.x - px) < 0.16 && b.y > PIV_Y - 0.2 && b.y < PIV_Y + 0.05 && Math.random() < skill * 0.5) upUntil[side] = now + 220;
+          }
+        }
+        for (const side of [0, 1]) {
+          const up = now < upUntil[side];
+          if (up !== sent[side]) {
+            sent[side] = up;
+            ctx.send(side ? { R: up } : { L: up });
+          }
+        }
+      },
+    };
+  },
+  spark: (ctx) => {
+    let since = -1;
+    return {
+      tick(now, view) {
+        const s = view.s;
+        if (!s || s.p !== ctx.seat || (s.mode !== 'drift' && s.mode !== 'held')) {
+          since = -1;
+          return;
+        }
+        if (since < 0) since = now + 500 + Math.random() * 1200;
+        if (now < since) return;
+        since = now + 99999;
+        const vx = s.dir * (1.1 + Math.random() * 0.5), x = clamp(s.x, 0.3, 0.7);
+        const tGate = Math.abs(gateX(s.dir) - x) / Math.abs(vx);
+        const target = gateY(ctx.seat, s.level, ctx.clock() + tGate * 1000 + 40) + (Math.random() - 0.5) * 0.12;
+        let vy = (target - s.y) / tGate;
+        ctx.send({ fling: [x, s.y, vx, vy] });
+      },
+    };
+  },
+  whisper: (ctx) => {
+    let last = 0, prev = -1;
+    const visits = new Map<number, number>();
+    return {
+      tick(now, view) {
+        const s = view.s, m = view.m;
+        if (!s || !m || s.ph !== 'play' || now - last < (view.isNav() ? 1400 : 260)) return;
+        last = now;
+        if (view.isNav()) {
+          // point each of my runners one step along the best path
+          const d = dist(m.w, m.gold);
+          const runner = s.ps.filter((p: any) => p.team === s.team)[Math.floor(Math.random() * 9) % Math.max(1, s.ps.filter((p: any) => p.team === s.team).length)];
+          if (!runner) return;
+          let best = -1;
+          for (let k = 0; k < 4; k++) if (open(m.w, runner.x, runner.y, k) && d[(runner.y + DIRS[k][1]) * COLS + runner.x + DIRS[k][0]] < d[runner.y * COLS + runner.x]) best = k;
+          if (best < 0) return;
+          const have = s.arrows.find((a: any) => a.x === runner.x && a.y === runner.y);
+          if (!have || have.d !== best) ctx.send({ tap: [runner.x, runner.y] });
+          return;
+        }
+        const here = s.me.y * COLS + s.me.x;
+        visits.set(here, (visits.get(here) ?? 0) + 1);
+        const arrow = s.arrows.find((a: any) => a.x === s.me.x && a.y === s.me.y);
+        let dir = arrow && open(m.w, s.me.x, s.me.y, arrow.d) ? arrow.d : -1;
+        if (dir < 0) {
+          const opts = [0, 1, 2, 3].filter((k) => open(m.w, s.me.x, s.me.y, k));
+          opts.sort((a, b) => (visits.get((s.me.y + DIRS[a][1]) * COLS + s.me.x + DIRS[a][0]) ?? 0) - (visits.get((s.me.y + DIRS[b][1]) * COLS + s.me.x + DIRS[b][0]) ?? 0) + (Math.random() - 0.5));
+          dir = opts.find((k) => (k + 2) % 4 !== prev) ?? opts[0];
+        }
+        prev = dir;
+        ctx.send({ mv: dir });
+      },
+    };
+  },
   puppet: (ctx) => {
     let last = 0, guessed = -1;
     return {
