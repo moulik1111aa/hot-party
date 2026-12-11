@@ -2,7 +2,7 @@
 // grab it and flick it through the moving gate onto the next phone before its fuse runs out. It runs
 // to the end of the row and back. Every pass scores for the whole table; three fizzles and it's over.
 
-import { TAU, bg, clamp, glow, hash, mix, rgba, text, vignette, type C2D } from '../render/draw.ts';
+import { TAU, bg, clamp, glow, hash, mix, rgba, rr, text, vignette, type C2D } from '../render/draw.ts';
 import { type GameDef, type HostApi, type HostGame, type View, type ViewCtx } from './api.ts';
 import { DELAY, Interp, banner, playerById, pointer, timeBar } from './kit.ts';
 
@@ -302,19 +302,61 @@ class SparkView implements View {
     this.h = h;
     const { ctx } = this, s = this.s, n = ctx.players.length, seat = ctx.seat, now = ctx.clock();
     bg(c, w, h, '#3b1d6e', '#1f0f45', '#0a0518');
-    // circuit lines that continue from phone to phone
-    c.strokeStyle = 'rgba(155,93,229,.18)';
-    c.lineWidth = 2;
-    for (let i = 0; i < 9; i++) {
-      const y = (hash(i * 7) * 0.9 + 0.05) * h;
+    // a circuit board whose traces continue from phone to phone, with pads, chips and pulses running along them
+    c.lineCap = 'round';
+    c.lineJoin = 'round';
+    const traces: [number, number][][] = [];
+    for (let i = 0; i < 11; i++) {
+      const y = (hash(i * 7) * 0.9 + 0.05) * h, dy = (hash(i + seat * 13) - 0.5) * 90, bx = w * (0.25 + hash(i * 3 + seat) * 0.45);
+      traces.push([[0, y], [bx, y], [bx + Math.abs(dy) * 0.8, y + dy], [w, y + dy]]);
+    }
+    for (const [wid, col] of [[7, 'rgba(155,93,229,.08)'], [2.5, 'rgba(170,110,240,.28)']] as const) {
+      c.strokeStyle = col;
+      c.lineWidth = wid;
       c.beginPath();
-      c.moveTo(0, y);
-      c.lineTo(w * 0.4, y);
-      c.lineTo(w * 0.5, y + (hash(i + seat) - 0.5) * 60);
-      c.lineTo(w, y + (hash(i + seat) - 0.5) * 60);
+      for (const tr of traces) tr.forEach(([x, y], k) => (k ? c.lineTo(x, y) : c.moveTo(x, y)));
       c.stroke();
     }
-    text(c, String(seat + 1), w / 2, h / 2, 220, 'rgba(255,255,255,.04)', { weight: 700 });
+    for (const tr of traces)
+      for (const [x, y] of tr.slice(1, 3)) {
+        c.fillStyle = 'rgba(190,140,255,.35)';
+        c.beginPath();
+        c.arc(x, y, 4.5, 0, TAU);
+        c.fill();
+        c.fillStyle = '#1a0b38';
+        c.beginPath();
+        c.arc(x, y, 1.8, 0, TAU);
+        c.fill();
+      }
+    for (let i = 0; i < 3; i++) {
+      const cw = 54 + hash(i + seat * 5) * 30, ch = 34 + hash(i * 9 + seat) * 16;
+      const cx = w * (0.15 + 0.7 * hash(i * 31 + seat * 7)) - cw / 2, cy = h * (0.18 + 0.27 * i + 0.08 * hash(i + seat)) - ch / 2;
+      c.strokeStyle = 'rgba(190,140,255,.25)';
+      c.lineWidth = 2;
+      c.beginPath();
+      for (let k = 6; k < cw - 4; k += 9) (c.moveTo(cx + k, cy - 5), c.lineTo(cx + k, cy), c.moveTo(cx + k, cy + ch), c.lineTo(cx + k, cy + ch + 5));
+      c.stroke();
+      rr(c, cx, cy, cw, ch, 6);
+      c.fillStyle = 'rgba(14,6,32,.75)';
+      c.fill();
+      c.strokeStyle = 'rgba(155,93,229,.35)';
+      c.stroke();
+      c.fillStyle = 'rgba(190,140,255,.3)';
+      c.beginPath();
+      c.arc(cx + 8, cy + 8, 2.5, 0, TAU);
+      c.fill();
+    }
+    c.save();
+    c.globalCompositeOperation = 'lighter';
+    traces.forEach((tr, i) => {
+      const len = tr.slice(1).reduce((a, p, k) => a + Math.hypot(p[0] - tr[k][0], p[1] - tr[k][1]), 0);
+      let d = ((t * (60 + hash(i) * 60) + hash(i + 5) * len) % len), k = 0;
+      while (k < tr.length - 2 && d > Math.hypot(tr[k + 1][0] - tr[k][0], tr[k + 1][1] - tr[k][1])) (d -= Math.hypot(tr[k + 1][0] - tr[k][0], tr[k + 1][1] - tr[k][1])), k++;
+      const sl = Math.hypot(tr[k + 1][0] - tr[k][0], tr[k + 1][1] - tr[k][1]) || 1, f = Math.min(1, d / sl);
+      glow(c, mix(tr[k][0], tr[k + 1][0], f), mix(tr[k][1], tr[k + 1][1], f), 9, '#4CC9F0', 0.55);
+    });
+    c.restore();
+    text(c, String(seat + 1), w / 2, h / 2, 220, 'rgba(255,255,255,.05)', { weight: 700 });
     if (!s) return;
     // neighbours at the edges
     const left = seat > 0 ? playerById(ctx, ctx.players[seat - 1].id) : null, right = seat < n - 1 ? playerById(ctx, ctx.players[seat + 1].id) : null;

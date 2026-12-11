@@ -1,10 +1,14 @@
 // Rune Duel: one on one, in a bracket. The attacker draws the rune shown; the defender gets the
 // attacker's own stroke, mirrored, and must trace it to block. A sloppy cast is easy to block.
 
-import { TAU, bg, blob, clamp, easeOut, glow, mix, rgba, stars, text, vignette, type C2D } from '../render/draw.ts';
+import { TAU, bg, blob, clamp, easeBack, easeOut, glow, mix, rgba, rr, stars, text, vignette, type C2D } from '../render/draw.ts';
 import { rng, type GameDef, type HostApi, type HostGame, type Rank, type View, type ViewCtx } from './api.ts';
 import { banner, playerById, pointer, timeBar } from './kit.ts';
 
+const hash = (i: number) => {
+  const x = Math.sin(i * 127.1 + 311.7) * 43758.5453;
+  return x - Math.floor(x);
+};
 const CAST_MS = 4500, BLOCK_MS = 4500, CLASH_MS = 2000, HEARTS = 3, MAX_EX = 6, N = 32;
 type Pt = [number, number];
 
@@ -369,9 +373,65 @@ class RuneView implements View {
     c.beginPath();
     c.arc(w / 2, h / 2, ps * 0.56, 0, TAU);
     c.stroke();
+    // a slow ring of small rune marks round the circle
+    c.setLineDash([]);
+    c.lineCap = 'round';
+    c.lineWidth = 2;
+    const rr0 = ps * 0.62;
+    for (let i = 0; i < 16; i++) {
+      const a = (i / 16) * TAU + t * 0.08, gx = w / 2 + Math.cos(a) * rr0, gy = h / 2 + Math.sin(a) * rr0;
+      const pulse = 0.18 + 0.14 * Math.max(0, Math.sin(t * 1.4 - i * 0.6));
+      c.strokeStyle = rgba(RUNES[m.rune].col, pulse);
+      c.save();
+      c.translate(gx, gy);
+      c.rotate(a + Math.PI / 2);
+      c.beginPath();
+      const v = i % 4;
+      c.moveTo(-5, 6);
+      c.lineTo(0, -7);
+      c.lineTo(5, 6);
+      if (v === 1) (c.moveTo(-3, 1), c.lineTo(3, 1));
+      if (v === 2) (c.moveTo(0, -7), c.lineTo(0, 8));
+      if (v === 3) (c.moveTo(-6, -2), c.lineTo(6, -2));
+      c.stroke();
+      c.restore();
+    }
     c.restore();
 
     const rune = RUNES[m.rune];
+    // a faint sigil in the circle, turning slowly, so the pad is never an empty disc
+    c.save();
+    c.translate(w / 2, h / 2);
+    c.rotate(-t * 0.05);
+    c.strokeStyle = rgba(rune.col, 0.1);
+    c.lineWidth = 2;
+    c.beginPath();
+    c.arc(0, 0, ps * 0.42, 0, TAU);
+    for (let k = 0; k < 2; k++) {
+      for (let i = 0; i <= 3; i++) {
+        const a = (i / 3) * TAU + (k * Math.PI) / 3 - Math.PI / 2;
+        const x = Math.cos(a) * ps * 0.42, y = Math.sin(a) * ps * 0.42;
+        if (i === 0) c.moveTo(x, y);
+        else c.lineTo(x, y);
+      }
+    }
+    c.stroke();
+    c.restore();
+    // waiting for the other side: sparks gather in the circle
+    if ((s.ph === 'cast' && s.role === 'block') || (s.ph === 'block' && s.role === 'attack')) {
+      c.save();
+      c.globalCompositeOperation = 'lighter';
+      for (let i = 0; i < 26; i++) {
+        const a = hash(i) * TAU + t * (0.6 + hash(i + 9) * 1.2) * (i % 2 ? 1 : -1);
+        const rad = ps * (0.08 + 0.34 * ((hash(i + 3) + t * 0.15) % 1));
+        const x = w / 2 + Math.cos(a) * rad, y = h / 2 + Math.sin(a) * rad;
+        glow(c, x, y, 10, rune.col, 0.5);
+        c.fillStyle = '#fff';
+        c.fillRect(x - 1, y - 1, 2, 2);
+      }
+      glow(c, w / 2, h / 2, ps * 0.22 * (1 + 0.08 * Math.sin(t * 5)), rune.col, 0.25);
+      c.restore();
+    }
     const ghost = (pts: Pt[], a: number, col: string, width = 10) => {
       c.save();
       c.globalAlpha = a;
@@ -434,7 +494,35 @@ class RuneView implements View {
           c.restore();
         }
       }
-      line = `Cast ${this.clash.acc}%  ·  Block ${this.clash.blk}%  ·  ${this.clash.hit ? 'Hit!' : 'Blocked'}`;
+      const cast = s.mine?.stroke ?? [];
+      if (cast.length > 1) ink(cast, rune.col, clamp((t - this.clash.at) / 0.5, 0, 1));
+      const rk = clamp((t - this.clash.at - 0.55) / 0.35, 0, 1);
+      if (rk > 0) {
+        const word = this.clash.hit ? 'HIT!' : 'BLOCKED', col = this.clash.hit ? '#FF4D6D' : '#4CC9F0';
+        c.save();
+        c.translate(w / 2, h / 2);
+        const sc2 = 0.6 + 0.4 * easeBack(rk);
+        c.scale(sc2, sc2);
+        glow(c, 0, 0, 120, col, 0.35 * rk);
+        text(c, word, 0, 0, 52, col, { weight: 700, shadow: true, alpha: rk });
+        c.restore();
+        // the two scores as meters under the word
+        const bw = Math.min(220, w - 120), bx = (w - bw) / 2;
+        const meter = (label: string, v: number, y: number, col2: string) => {
+          text(c, label, bx - 10, y, 13, 'rgba(255,255,255,.8)', { weight: 600, align: 'right', alpha: rk });
+          c.globalAlpha = rk;
+          rr(c, bx, y - 6, bw, 12, 6);
+          c.fillStyle = 'rgba(255,255,255,.12)';
+          c.fill();
+          rr(c, bx, y - 6, Math.max(12, (bw * v * easeOut(rk)) / 100), 12, 6);
+          c.fillStyle = col2;
+          c.fill();
+          c.globalAlpha = 1;
+          text(c, `${v}%`, bx + bw + 10, y, 13, '#fff', { weight: 700, align: 'left', alpha: rk });
+        };
+        meter('Cast', this.clash.acc, h / 2 + 52, rune.col);
+        meter('Block', this.clash.blk, h / 2 + 76, '#4CC9F0');
+      }
     }
     if (this.inked.length > 1) ink(this.inked, rune.col);
     if (this.drawing.length > 1) ink(this.drawing, rune.col);

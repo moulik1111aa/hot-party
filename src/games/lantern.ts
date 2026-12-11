@@ -5,6 +5,7 @@ import { TAU, blob, clamp, dizzy, glow, hash, mix, rgba, text, vignette, type C2
 import { rankByScore, rng, type GameDef, type HostApi, type HostGame, type View, type ViewCtx, tieLine } from './api.ts';
 import { DELAY, Interp, Stick, banner, lerpById, playerById, pointer, scoreRow, timeBar } from './kit.ts';
 
+const MOON_RES = 1.5;
 const SIZE = 900, R = 18, SPEED = 200, DARK_SPEED = 230, LIT = 210, DIM = 80, ROUND_MS = 70000;
 const DASH_MS = 230, DASH_SPEED = 720, COOLDOWN = 3000, STUN = 1500, FLIES = 16;
 
@@ -182,6 +183,7 @@ class LanternHost implements HostGame {
 }
 
 class LanternView implements View {
+  private moon: HTMLCanvasElement | null = null;
   private ctx!: ViewCtx;
   private interp = new Interp<Snap>();
   s: Snap | null = null;
@@ -287,7 +289,10 @@ class LanternView implements View {
     this.h = h;
     const { ctx } = this, me = playerById(ctx, ctx.me);
     this.stick.flush();
-    c.fillStyle = '#04030a';
+    const sky = c.createLinearGradient(0, 0, 0, h);
+    sky.addColorStop(0, '#0c0a24');
+    sky.addColorStop(1, '#03040b');
+    c.fillStyle = sky;
     c.fillRect(0, 0, w, h);
     const now = ctx.clock(), it = this.interp.at(now - DELAY), s = this.s;
     if (!it || !s) return;
@@ -303,6 +308,27 @@ class LanternView implements View {
     c.scale(sc, sc);
     c.translate(-this.cam.x, -this.cam.y);
 
+    // moonlight: the whole meadow faintly visible, cool and blue, so the dark reads as night, not as nothing
+    // drawn once into its own canvas: redrawing every blade each frame is too slow for phones
+    if (!this.moon && typeof document !== 'undefined') {
+      const mc = document.createElement('canvas');
+      mc.width = mc.height = SIZE * MOON_RES;
+      const m2 = mc.getContext('2d') as C2D | null;
+      if (m2) {
+        m2.scale(MOON_RES, MOON_RES);
+        m2.fillStyle = '#08131a';
+        m2.fillRect(0, 0, SIZE, SIZE);
+        this.pool(m2, SIZE / 2, SIZE / 2, SIZE * 0.75, 0.3, 0);
+        m2.fillStyle = 'rgba(70,110,180,.16)';
+        m2.fillRect(0, 0, SIZE, SIZE);
+        this.moon = mc;
+      }
+    }
+    if (this.moon) c.drawImage(this.moon, 0, 0, SIZE, SIZE);
+    else {
+      c.fillStyle = '#0b1820';
+      c.fillRect(0, 0, SIZE, SIZE);
+    }
     // the dark: faint dust so the screen is never dead black
     c.fillStyle = 'rgba(150,140,255,.07)';
     for (let i = 0; i < 70; i++) {

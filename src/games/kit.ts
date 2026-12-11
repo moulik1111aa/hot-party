@@ -238,6 +238,10 @@ export function banner(c: C2D, w: number, h: number, s: string, k: number, col =
   if (k < 0 || k > 1) return;
   const inK = Math.min(1, k / 0.18), outK = k > 0.75 ? (k - 0.75) / 0.25 : 0;
   const sc = 0.6 + 0.4 * (1 - Math.pow(1 - inK, 3)) + outK * 0.15;
+  // shrink a long line so it fits the screen at its largest
+  c.font = `700 ${size}px Fredoka, sans-serif`;
+  const tw = c.measureText(s).width * 1.15;
+  if (tw > w * 0.88) size *= (w * 0.88) / tw;
   c.save();
   c.translate(w / 2, h / 2);
   c.scale(sc, sc);
