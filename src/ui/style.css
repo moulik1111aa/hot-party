@@ -5,6 +5,12 @@
 @font-face { font-family: 'Fredoka'; font-weight: 600; font-display: swap; src: url('fonts/fredoka-600.woff2') format('woff2'); }
 @font-face { font-family: 'Fredoka'; font-weight: 700; font-display: swap; src: url('fonts/fredoka-700.woff2') format('woff2'); }
 
+@font-face { font-family: 'Heros Cn'; font-weight: 700; font-display: swap; src: url('fonts/texgyreheroscn-bold.woff') format('woff'); }
+@font-face { font-family: 'Adventor'; font-weight: 700; font-display: swap; src: url('fonts/texgyreadventor-bold.woff') format('woff'); }
+@font-face { font-family: 'Inter Display'; font-weight: 400; font-display: swap; src: url('fonts/inter-display-regular.woff') format('woff'); }
+@font-face { font-family: 'Inter Display'; font-weight: 600; font-display: swap; src: url('fonts/inter-display-semibold.woff') format('woff'); }
+@font-face { font-family: 'Inter Display'; font-weight: 700; font-display: swap; src: url('fonts/inter-display-bold.woff') format('woff'); }
+
 :root {
   --bg: #120726;
   --ink: #fff;

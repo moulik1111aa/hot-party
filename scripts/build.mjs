@@ -25,6 +25,7 @@ await build({
 const fontDir = require.resolve('@fontsource/fredoka/package.json').replace('package.json', 'files/');
 for (const w of [400, 500, 600, 700]) cpSync(`${fontDir}fredoka-latin-${w}-normal.woff2`, `dist/fonts/fredoka-${w}.woff2`);
 cpSync('CREDITS.md', 'dist/CREDITS.txt');
+for (const f of ['texgyreheroscn-bold', 'texgyreadventor-bold', 'inter-display-regular', 'inter-display-semibold', 'inter-display-bold']) cpSync(`assets/fonts/${f}.woff`, `dist/fonts/${f}.woff`);
 
 const version = JSON.parse(readFileSync('package.json', 'utf8')).version;
 writeFileSync(
